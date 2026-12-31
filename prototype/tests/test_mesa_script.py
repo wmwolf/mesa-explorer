@@ -45,8 +45,8 @@ def spec(n_files=1, left=("log_L",), right=(), **axis):
     return {
         "files": files,
         "x": {"column": "star_age", **axis},
-        "left": {"columns": list(left)},
-        "right": {"columns": list(right)},
+        "left": {"series": [{"column": c} for c in left]},
+        "right": {"series": [{"column": c} for c in right]},
     }
 
 
@@ -76,6 +76,12 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(
             source,
             """\
+\"""Made with MESA Explorer.
+
+Run this in the folder that holds your data files. It needs two packages:
+    pip install mesa_reader matplotlib
+\"""
+
 import matplotlib.pyplot as plt
 import mesa_reader as mr
 
@@ -114,6 +120,53 @@ plt.show()
             for wanted, got in zip((low, high), ax.get_xlim()):
                 if wanted is not None:
                     self.assertAlmostEqual(got, wanted)
+
+    def test_series_styles(self):
+        plot = spec(left=("log_L", "log_Teff", "center_h1"))
+        plot["left"]["series"][0].update(color="#123456", style="--", width=3)
+        plot["left"]["series"][2].update(style="points", label="mine")
+        lines = self.run_script(build_script(plot, METADATA)).axes[0].get_lines()
+        self.assertEqual([line.get_color() for line in lines], ["#123456", "C1", "C2"])
+        self.assertEqual([line.get_linestyle() for line in lines], ["--", "-", "None"])
+        self.assertEqual(lines[0].get_linewidth(), 3)
+        self.assertEqual(lines[2].get_label(), "mine")
+
+    def test_file_colors(self):
+        for left in (("log_L",), ("log_L", "log_Teff")):
+            plot = spec(3, left)
+            plot["files"][1]["color"] = "#123456"
+            ax = self.run_script(build_script(plot, METADATA)).axes[0]
+            colors = [line.get_color() for line in ax.get_lines()][:: len(left)]
+            self.assertEqual(colors, ["C0", "#123456", "C2"])
+            legend = [line.get_color() for line in ax.get_legend().get_lines()][-3:]
+            self.assertEqual(legend, ["C0", "#123456", "C2"])
+
+    def test_title_and_text_size(self):
+        plot = spec()
+        plot["figure"] = {"title": "A star", "font": 14}
+        if plt is None:
+            self.skipTest("matplotlib is not installed")
+        with matplotlib.rc_context():
+            ax = self.run_script(build_script(plot, METADATA)).axes[0]
+            self.assertEqual((ax.get_title(), ax.xaxis.label.get_size()), ("A star", 14))
+
+    def test_notes_follow_their_model(self):
+        note = {"file": "history_0.data", "column": "log_L", "text": "TAMS", "row": 4, "model": 5}
+        # log_L is plotted, then not plotted; the note stays on model 5
+        for left, y in ((("log_Teff", "log_L"), 0.5), (("center_h1",), 0.65)):
+            plot = {**spec(2, left), "notes": [note]}
+            (text,) = self.run_script(build_script(plot, METADATA)).axes[0].texts
+            self.assertEqual(text.get_text(), "TAMS")
+            self.assertAlmostEqual(text.xy[0], 5e6)
+            self.assertAlmostEqual(text.xy[1], y)
+
+    def test_notes_on_the_right_axis_and_without_models(self):
+        note = {"file": "history_0.data", "column": "center_h1", "text": "here", "row": 2}
+        plot = {**spec(1, right=("center_h1",)), "notes": [note]}
+        fig = self.run_script(build_script(plot, METADATA))
+        self.assertAlmostEqual(fig.axes[1].texts[0].xy[1], 0.67)
+        plot["notes"] = [{**note, "file": "not plotted"}]
+        self.assertNotIn("annotate", build_script(plot, METADATA))
 
     def test_awkward_names(self):
         plot = spec(left=("data", "a-b"))

@@ -9,74 +9,70 @@
 				matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 		</script>
 		<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous" />
-		<style>
-			main { display: grid; gap: 1rem; padding: 1rem; grid-template-columns: minmax(0, 1fr); }
-			@media (min-width: 768px) { main { grid-template-columns: 20rem minmax(0, 1fr); } }
-			@media (min-width: 1400px) {
-				main { grid-template-columns: 21rem minmax(0, 1fr); }
-				#output { display: grid; grid-template-columns: minmax(0, 11fr) minmax(0, 10fr); gap: 1rem; align-items: start; }
-			}
-			#preview { background: #fff; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; position: relative; }
-			#preview img { width: 100%; height: 100%; cursor: crosshair; user-select: none; touch-action: pan-y; }
-			#band { position: absolute; border: 1px solid #000; background: rgb(0 0 0 / .08); pointer-events: none; }
-			#preview.busy img { opacity: .6; }
-			#hint { color: #555; padding: 1rem; text-align: center; }
-			#script { white-space: pre; overflow: auto; tab-size: 4; margin: 0; padding: .75rem; font-size: .8rem; min-height: 8rem; }
-			fieldset { border-top: 1px solid var(--bs-border-color); padding-top: .75rem; margin-top: .75rem; }
-			legend { font-size: 1rem; font-weight: 600; float: none; }
-			body.dropping { outline: 3px dashed var(--bs-primary); outline-offset: -6px; }
-		</style>
+		<link href="style.css" rel="stylesheet" />
 	</head>
-	<body>
-		<header class="border-bottom px-3 py-2 d-flex flex-wrap align-items-baseline gap-3">
-			<h1 class="h5 mb-0">MESA Explorer <span class="text-body-secondary fw-normal">Python prototype</span></h1>
-			<span id="status" class="small text-body-secondary" role="status">Loading…</span>
+	<body class="empty">
+		<header>
+			<h1>MESA Explorer</h1>
+			<button id="files-button" type="button" class="btn btn-sm btn-outline-secondary" popovertarget="files-panel"></button>
+			<div class="ms-auto d-flex gap-2">
+				<div class="btn-group">
+					<button id="undo" type="button" class="btn btn-sm btn-outline-secondary" disabled>Undo</button>
+					<button id="redo" type="button" class="btn btn-sm btn-outline-secondary" disabled>Redo</button>
+				</div>
+				<button id="code-button" type="button" class="btn btn-sm btn-outline-secondary" disabled>View code</button>
+				<button id="download-button" type="button" class="btn btn-sm btn-primary" popovertarget="download-panel" disabled>Download</button>
+			</div>
 		</header>
-		<main>
-			<form id="controls" autocomplete="off">
-				<label for="files" class="form-label fw-semibold">History or profile files</label>
-				<input id="files" type="file" multiple class="form-control form-control-sm" />
-				<div class="form-text">Files stay on your computer.</div>
-				<div id="file-list" class="mt-2"></div>
-				<div id="file-error" class="small text-danger" role="alert"></div>
-				<div id="axes"></div>
-				<fieldset>
-					<legend>Figure</legend>
-					<div class="row g-2">
-						<div class="col"><label class="small" for="width">Width (in)</label><input id="width" type="number" min="1" max="20" step="0.1" value="6.4" class="form-control form-control-sm" /></div>
-						<div class="col"><label class="small" for="height">Height (in)</label><input id="height" type="number" min="1" max="20" step="0.1" value="4.8" class="form-control form-control-sm" /></div>
-					</div>
-					<label class="small mt-2" for="legend">Legend</label>
-					<select id="legend" class="form-select form-select-sm">
-						<option value="best">Automatic position</option>
-						<option>upper left</option><option>upper right</option>
-						<option>lower left</option><option>lower right</option>
-						<option value="">None</option>
-					</select>
-				</fieldset>
-			</form>
-			<div id="output">
-				<section aria-label="Figure" class="mb-3">
-					<div id="preview" class="border rounded"><span id="hint">Choose one or more MESA files to begin.</span></div>
-					<div id="error" class="alert alert-danger small mt-2 mb-0 py-2" role="alert" hidden></div>
-					<div class="d-flex flex-wrap align-items-center gap-2 mt-2">
-						<button class="btn btn-sm btn-primary" data-format="pdf" disabled>Download PDF</button>
-						<button class="btn btn-sm btn-outline-primary" data-format="png" disabled>Download PNG</button>
-						<button id="reset" type="button" class="btn btn-sm btn-outline-secondary" disabled>Reset limits</button>
-						<span class="small text-body-secondary">Drag a box on the figure to zoom.</span>
-					</div>
-				</section>
-				<section aria-label="Python script">
-					<pre id="script" class="border rounded bg-body-tertiary" tabindex="0"><code></code></pre>
-					<div class="d-flex flex-wrap align-items-center gap-2 mt-2">
-						<button id="save-script" class="btn btn-sm btn-primary" disabled>Download .py</button>
-						<button id="copy-script" class="btn btn-sm btn-outline-primary" disabled>Copy</button>
-						<span class="small text-body-secondary">To run it: <code>pip install mesa_reader matplotlib</code></span>
-					</div>
-				</section>
+
+		<div id="message" class="alert alert-warning" role="alert" hidden></div>
+
+		<section id="landing">
+			<div>
+				<h2>Plot your MESA output</h2>
+				<p>Drop history or profile files here, or choose them from your computer.</p>
+				<button type="button" class="btn btn-primary btn-lg choose-files">Choose files</button>
+				<p class="small text-body-secondary mt-3 mb-0">Your files never leave this computer.</p>
+			</div>
+		</section>
+
+		<main id="workspace">
+			<form id="controls" aria-label="Plot controls" autocomplete="off"></form>
+			<div id="view">
+				<nav id="quick" aria-label="Quick plots"></nav>
+				<div id="stage">
+					<div id="figure"><p id="hint"></p></div>
+				</div>
+				<p id="tip">Click a curve to inspect or label a point. Drag to zoom.</p>
+				<div id="error" class="alert alert-danger" role="alert" hidden></div>
 			</div>
 		</main>
-		<datalist id="columns"></datalist>
+
+		<input id="files" type="file" multiple hidden />
+
+		<div id="files-panel" class="panel" popover>
+			<div id="file-list"></div>
+			<button type="button" class="btn btn-sm btn-outline-primary choose-files mt-1">Add files</button>
+		</div>
+		<div id="download-panel" class="panel menu" popover>
+			<button type="button" data-format="png">PNG image <small>for email and slides</small></button>
+			<button type="button" data-format="pdf">PDF <small>for papers and reports</small></button>
+			<button type="button" id="copy-image">Copy image <small>to paste anywhere</small></button>
+			<hr />
+			<button type="button" id="save-script">Python script <small>to keep working on it</small></button>
+		</div>
+		<div id="style-panel" class="panel" popover></div>
+
+		<dialog id="code">
+			<div class="d-flex align-items-center gap-2 mb-2">
+				<h2 class="h6 mb-0 me-auto">Python script for this figure</h2>
+				<button id="copy-script" type="button" class="btn btn-sm btn-outline-primary">Copy</button>
+				<button id="save-script-2" type="button" class="btn btn-sm btn-primary">Download .py</button>
+				<button id="close-code" type="button" class="btn-close" aria-label="Close"></button>
+			</div>
+			<pre id="script" tabindex="0"></pre>
+		</dialog>
+
 		<script type="module" src="app.js"></script>
 	</body>
 </html>

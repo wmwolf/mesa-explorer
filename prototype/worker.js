@@ -2,8 +2,11 @@
 //
 // Messages in:  {type: 'add', name, buffer} | {type: 'remove', name}
 //               {type: 'render', id, spec, dpi} | {type: 'export', id, spec, format, dpi}
+//               {type: 'point', id, near: [x, y]} | {type: 'point', id, file, column, row}
 // Messages out: {type: 'status', text} | {type: 'ready'} | {type: 'fatal', text}
 //               {type: 'result', id, script?, labels?, image?, view?, error?}
+//               {type: 'result', id, point: {file, column, row, model, place, info} | null}
+// Places on the figure are fractions of its width and height from bottom left.
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 
 const here = path => new URL(path, import.meta.url).href;
@@ -18,7 +21,7 @@ import mesa_reader
 os.makedirs("/work", exist_ok=True)
 os.chdir("/work")
 sys.path.insert(0, "/app")
-from mesa_script import auto_labels, build_script
+from mesa_script import all_series, auto_labels, build_script, grouped_notes
 
 # Scripts end with plt.show(), which has nothing to do in here.
 warnings.filterwarnings("ignore", message=".*non-interactive.*")
@@ -32,8 +35,13 @@ tables = {
     for kind, text in json.loads(metadata_json).items()
 }
 
-def view(fig):
-    """Where the axes sit in the picture and what they span, for the page's zoom."""
+import numpy as np
+from matplotlib.text import Annotation, Text
+
+current = {}  # the figure on screen and the spec that made it
+
+def view(fig, spec):
+    """Where the axes and labels sit in the picture, and what the axes span."""
     ax = fig.axes[0]
     found = {"box": [float(v) for v in ax.get_position().extents]}
     axes = {"x": ax.xaxis, "left": ax.yaxis}
@@ -44,7 +52,73 @@ def view(fig):
         if axis.get_inverted():
             start, end = max(start, end), min(start, end)
         found[key] = {"start": float(start), "end": float(end), "log": axis.get_scale() == "log"}
+
+    found["notes"] = []
+    renderer = fig.canvas.get_renderer()
+    drawn = [iter([t for t in a.texts if isinstance(t, Annotation)]) for a in fig.axes]
+    for (_, index), notes in grouped_notes(spec):
+        which = 1 if all_series(spec)[index][0] == "ax2" else 0
+        for note in notes:
+            text = next(drawn[which])
+            if text._check_xy(renderer):  # hidden when its point is out of view
+                text.update_positions(renderer)  # still scaled for the saved picture's dpi
+                box = Text.get_window_extent(text, renderer)
+                corners = fig.transFigure.inverted().transform(box.corners()[[0, 3]])
+                found["notes"].append({"id": note["id"], "box": [float(v) for v in corners.ravel()]})
     return found
+
+FACTS = {
+    "history": ["model_number", "star_age", "star_mass", "center_h1", "center_he4",
+                "log_Teff", "log_L", "log_center_T", "log_center_Rho"],
+    "profile": ["zone", "mass", "logR", "logT", "logRho", "h1", "he4"],
+}
+
+def curves():
+    """Every drawn curve as (file, column, axes, line)."""
+    fig, spec = current["fig"], current["spec"]
+    for i, side in enumerate(("left", "right")):
+        series = (spec.get(side) or {}).get("series", [])
+        if series:
+            pairs = [(f, s["column"]) for f in spec["files"] for s in series]
+            for (file, column), line in zip(pairs, fig.axes[i].get_lines()):
+                yield file, column, fig.axes[i], line
+
+def find_point(query_json):
+    query = json.loads(query_json)
+    if not current:
+        return None
+    size = current["fig"].bbox.size
+    best = None
+    for file, column, ax, line in curves():
+        with np.errstate(all="ignore"):
+            pixels = ax.transData.transform(np.column_stack(line.get_data()).astype(float))
+        if "near" in query:
+            distance = np.hypot(*(pixels - np.array(query["near"]) * size).T)
+            inside = ax.bbox.padded(1)
+            seen = (pixels >= inside.min).all(axis=1) & (pixels <= inside.max).all(axis=1)
+            distance[~seen | ~np.isfinite(distance)] = np.inf
+            row = int(distance.argmin())
+            if distance[row] < (best[0] if best else 0.06 * size[0]):
+                best = distance[row], file, column, row, pixels
+        elif file["name"] == query["file"] and column == query["column"]:
+            row = min(max(query["row"], 0), len(pixels) - 1)
+            best = 0, file, column, row, pixels
+            break
+    if best is None:
+        return None
+    _, file, column, row, pixels = best
+    known = file["name"].endswith((".data", ".log"))
+    data = mesa_reader.MesaData(file["name"], **({} if known else {"file_type": "log"}))
+    shown = [current["spec"]["x"]["column"], column]
+    facts = [c for c in FACTS.get(file["type"], []) if data.in_data(c)]
+    number = lambda v: str(int(v)) if float(v).is_integer() and abs(v) < 1e7 else f"{v:.5g}"
+    place = pixels[row] / size
+    return {
+        "file": file["name"], "column": column, "row": row,
+        "model": int(data.model_number[row]) if data.in_data("model_number") else None,
+        "place": [float(v) if np.isfinite(v) else -1.0 for v in place],
+        "info": [[c, number(data.data(c)[row])] for c in dict.fromkeys(facts + shown)],
+    }
 
 def make(spec_json, format, dpi):
     out = {}
@@ -55,11 +129,13 @@ def make(spec_json, format, dpi):
         out["script"] = build_script(spec, known)
         out["labels"] = auto_labels(spec, known)
         plt.close("all")
-        exec(compile(out["script"], "figure.py", "exec"), {"__name__": "__main__"})
         buffer = io.BytesIO()
-        plt.gcf().savefig(buffer, format=format, dpi=dpi)
+        with matplotlib.rc_context():  # settings in one script must not reach the next
+            exec(compile(out["script"], "figure.py", "exec"), {"__name__": "__main__"})
+            plt.gcf().savefig(buffer, format=format, dpi=dpi)
         out["image"] = buffer.getvalue()
-        out["view"] = view(plt.gcf())
+        current.update(fig=plt.gcf(), spec=spec)
+        out["view"] = view(plt.gcf(), spec)
     except Exception as error:
         out["error"] = "".join(traceback.format_exception_only(error)).strip()
     return out
@@ -101,6 +177,13 @@ function handle(pyodide, message) {
 	} else if (message.type === 'remove') {
 		pyodide.FS.unlink(path);
 		pyodide.runPython('mesa_reader.MesaData.cache_clear()');
+	} else if (message.type === 'point') {
+		const find = pyodide.globals.get('find_point');
+		const proxy = find(JSON.stringify(message));
+		const point = proxy?.toJs({ dict_converter: Object.fromEntries }) ?? null;
+		proxy?.destroy();
+		find.destroy();
+		postMessage({ type: 'result', id: message.id, point });
 	} else {
 		const make = pyodide.globals.get('make');
 		const proxy = make(JSON.stringify(message.spec), message.format ?? 'png', message.dpi);
