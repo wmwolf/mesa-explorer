@@ -27,7 +27,7 @@ def switch_to_prod():
     # First, comment out individual active development scripts
     dev_scripts = [
         'file-manager.js', 'ui-utils.js', 'style-manager.js', 'metadata-manager.js',
-        'text-markup.js', 'data-utils.js', 'series-manager.js', 'interaction-manager.js',
+        'text-markup.js', 'data-utils.js', 'expression-engine.js', 'variable-manager.js', 'series-manager.js', 'interaction-manager.js',
         'download-manager.js', 'controls-manager.js', 'mesa-explorer.js'
     ]
     
@@ -57,7 +57,7 @@ def switch_to_prod():
     # Uncomment production scripts if they're commented
     production_scripts = [
         'file-manager.js', 'ui-utils.js', 'style-manager.js', 'metadata-manager.js',
-        'text-markup.js', 'data-utils.js', 'series-manager.js', 'interaction-manager.js',
+        'text-markup.js', 'data-utils.js', 'expression-engine.js', 'variable-manager.js', 'series-manager.js', 'interaction-manager.js',
         'download-manager.js', 'controls-manager.js', 'mesa-explorer.js'
     ]
     

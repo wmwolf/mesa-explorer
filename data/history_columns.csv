@@ -357,7 +357,7 @@ delta_nu,false,false,Large Frequency Separation,μHz,Frequency
 delta_Pg,false,false,g-Mode Period Spacing,s,Period
 log_delta_Pg,true,true,g-Mode Period Spacing,s,Period
 nu_max,false,false,ν_max,μHz,Frequency
-nu_max_3_4th_div_delta_nu,false,false,ν_max^(3/4)/Δν,,Frequency Ratio
+nu_max_3_4th_div_delta_nu,false,false,ν_max^{3/4}/Δν,,Frequency Ratio
 acoustic_cutoff,false,false,Acoustic Cutoff,μHz,Frequency
 acoustic_radius,false,false,Acoustic Radius,s,Timescale
 ng_for_nu_max,false,false,n_g for ν_max,,Mode Number

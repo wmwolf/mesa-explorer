@@ -104,12 +104,25 @@ const data_utils = {
 		return values.filter(v => !isNaN(v) && isFinite(v));
 	},
 	
+	// Values that can be placed on the axis: on a log axis, only positive ones
+	get_plottable_values: axis => {
+		const values = data_utils.get_axis_data_values(axis);
+		return vis.axes[axis].type == 'log' ? values.filter(v => v > 0) : values;
+	},
+	
+	// Axis limits as [low, high], whichever order they were entered in
+	ordered_limits: axis => {
+		const a = data_utils.min_data(axis);
+		const b = data_utils.max_data(axis);
+		return a <= b ? [a, b] : [b, a];
+	},
+	
 	min_data: axis => {
 		if (vis.axes[axis].min) {
 			return vis.axes[axis].min;
 		}
 		
-		const values = data_utils.get_axis_data_values(axis);
+		const values = data_utils.get_plottable_values(axis);
 		if (values.length === 0) return 0;
 		
 		const min_val = d3.min(values);
@@ -131,7 +144,7 @@ const data_utils = {
 			return vis.axes[axis].max;
 		}
 		
-		const values = data_utils.get_axis_data_values(axis);
+		const values = data_utils.get_plottable_values(axis);
 		if (values.length === 0) return 1;
 		
 		const min_val = d3.min(values);
@@ -278,10 +291,8 @@ const data_utils = {
 	},
 	
 	reduced_data_for_series: (yAxis, series) => {
-		const x_min = data_utils.min_data('x');
-		const x_max = data_utils.max_data('x');
-		const y_min = data_utils.min_data(yAxis);
-		const y_max = data_utils.max_data(yAxis);
+		const [x_min, x_max] = data_utils.ordered_limits('x');
+		const [y_min, y_max] = data_utils.ordered_limits(yAxis);
 
 		return series.data.filter((d, i) => {
 			const x = data_utils.series_accessor(series, 'x')(d);

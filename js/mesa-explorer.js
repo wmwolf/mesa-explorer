@@ -202,6 +202,7 @@ vis = {
 		vis.files = file_manager.active_files;
 
 		if (vis.files.length === 0) {
+			variable_manager.update_status();
 			vis.clear_plot();
 			vis.show_right_axis_controls(true); // Show controls when no files
 			return;
@@ -209,6 +210,10 @@ vis = {
 
 		// Always show right axis controls in both single and multi-file modes
 		vis.show_right_axis_controls(true);
+
+		// Compute user-defined variables into file data before columns are compared
+		variable_manager.sync_files();
+		variable_manager.update_status();
 
 		// Find intersection of column names across all selected files
 		vis.pause = true;
@@ -391,7 +396,7 @@ vis = {
 				const metadata = metadata_manager.get_metadata(d.key);
 				
 				// Create dual-line display: raw name + formatted name with units
-				let html = `<samp>${d.key}</samp>`;
+				let html = variable_manager.column_label_html(d.key);
 				
 				// Add formatted line if different from raw name or has units
 				const formattedName = metadata.series_name;
@@ -604,10 +609,8 @@ vis = {
 				
 				// Apply marker interval filtering based on series-specific marker_every setting
 				const markerEvery = series.style.marker_every || 1;
-				const x_min = data_utils.min_data('x');
-				const x_max = data_utils.max_data('x');
-				const y_min = data_utils.min_data(yAxis);
-				const y_max = data_utils.max_data(yAxis);
+				const [x_min, x_max] = data_utils.ordered_limits('x');
+				const [y_min, y_max] = data_utils.ordered_limits(yAxis);
 				
 				const reducedData = series.data.filter((d, i) => {
 					const x = data_utils.series_accessor(series, 'x')(d);
@@ -615,6 +618,7 @@ vis = {
 					let res = i % markerEvery === 0;
 					res = res && x >= x_min && x <= x_max;
 					res = res && y >= y_min && y <= y_max;
+					res = res && isFinite(vis.axes.x.scale(x)) && isFinite(vis.axes[yAxis].scale(y));
 					return res;
 				});
 				const symbol = d3.symbol()
@@ -643,8 +647,11 @@ vis = {
 				
 				const x = data_utils.series_accessor(series, 'x');
 				const y = data_utils.series_accessor(series, 'y');
+				// Skip points that have no pixel position (e.g. values <= 0 on a log
+				// axis); otherwise one NaN invalidates the entire path
 				const line_maker = d3
 					.line()
+					.defined(d => isFinite(vis.axes.x.scale(x(d))) && isFinite(vis.axes[yAxis].scale(y(d))))
 					.x(d => vis.axes.x.scale(x(d)))
 					.y(d => vis.axes[yAxis].scale(y(d)));
 				
@@ -890,10 +897,13 @@ vis = {
 			.data(vis.series)
 			.each(function(d) {
 				const textElement = d3.select(this);
-				const parsedMarkup = text_markup.parse_markup(d.name);
+				// In multi-file mode series are named after files, whose underscores are literal
+				const bare = !(vis.files && vis.files.length > 1);
+				const parsedMarkup = text_markup.parse_markup(d.name, { bare });
 				text_markup.render_svg_markup(parsedMarkup, textElement, {
 					fontSize: style_manager.styles.global.font_size,
-					fill: vis.axes.x.color
+					fill: vis.axes.x.color,
+					bare
 				});
 			});
 	},
@@ -1139,10 +1149,13 @@ vis = {
 			.attr('font-size', fontSize)
 			.each(function(d) {
 				const textElement = d3.select(this);
-				const parsedMarkup = text_markup.parse_markup(d.name);
+				// File names keep their underscores
+				const bare = d.type !== 'file';
+				const parsedMarkup = text_markup.parse_markup(d.name, { bare });
 				text_markup.render_svg_markup(parsedMarkup, textElement, {
 					fontSize: fontSize,
-					fill: vis.axes.x.color
+					fill: vis.axes.x.color,
+					bare
 				});
 			});
 	},
