@@ -8,6 +8,26 @@ const series_manager = {
 		yOther: [] // Array of series definitions for right y-axis
 	},
 	
+	// Counter for stable DOM ids. Series ids are never renumbered, so event
+	// handlers created with a series keep pointing at the right definition.
+	next_series_uid: 0,
+	
+	// Tracks whether an initial empty series has been auto-created for each axis,
+	// so that a user removing the last series doesn't get it recreated
+	initial_series_created: { y: false, yOther: false },
+	
+	// Find a series definition (and its current index) from its stable DOM id
+	find_series: (seriesId) => {
+		for (const axis of ['y', 'yOther']) {
+			const index = series_manager.series_definitions[axis].findIndex(def => def.id === seriesId);
+			if (index !== -1) {
+				return { axis, index, definition: series_manager.series_definitions[axis][index] };
+			}
+		}
+		return null;
+	},
+	
+
 	setup: () => {
 		// Setup add series button handlers
 		d3.select('#y-add-series').on('click', () => {
@@ -22,7 +42,7 @@ const series_manager = {
 	add_series_ui: (axis) => {
 		const container = d3.select(`#${axis}-series-container`);
 		const seriesIndex = series_manager.series_definitions[axis].length;
-		const seriesId = `${axis}-series-${seriesIndex}`;
+		const seriesId = `${axis}-series-${series_manager.next_series_uid++}`;
 		
 		// Create series definition
 		const seriesDefinition = {
@@ -55,18 +75,18 @@ const series_manager = {
 			.attr('class', 'd-flex justify-content-between align-items-center mb-2');
 		
 		headerDiv.append('h6')
-			.attr('class', 'mb-0')
+			.attr('class', 'mb-0 series-title')
 			.text(`Series ${seriesIndex + 1}`);
 		
-		if (seriesIndex > 0) { // Don't allow removing the first series
-			headerDiv.append('button')
-				.attr('class', 'btn btn-outline-danger btn-sm')
-				.attr('type', 'button')
-				.html('<i class="bi bi-trash"></i>')
-				.on('click', () => {
-					series_manager.remove_series_ui(axis, seriesIndex);
-				});
-		}
+		headerDiv.append('button')
+			.attr('class', 'btn btn-outline-danger btn-sm')
+			.attr('type', 'button')
+			.attr('title', 'Remove series')
+			.attr('aria-label', 'Remove series')
+			.html('<i class="bi bi-trash"></i>')
+			.on('click', () => {
+				series_manager.remove_series_ui(seriesId);
+			});
 		
 		// Column selection row
 		const columnRow = seriesDiv.append('div')
@@ -240,32 +260,30 @@ const series_manager = {
 		return seriesDefinition;
 	},
 	
-	remove_series_ui: (axis, seriesIndex) => {
+	remove_series_ui: (seriesId) => {
+		const found = series_manager.find_series(seriesId);
+		if (!found) return;
+		const { axis, index } = found;
+		
 		// Remove from series definitions
-		series_manager.series_definitions[axis].splice(seriesIndex, 1);
+		series_manager.series_definitions[axis].splice(index, 1);
 		
 		// Remove UI element
-		d3.select(`#${axis}-series-${seriesIndex}`).remove();
+		d3.select(`#${seriesId}`).remove();
 		
 		// Update persistent styles and color assignments during renumbering
-		// This preserves manual color overrides when series IDs change
-		series_manager.update_persistent_styles_for_renumbering(axis);
+		// This preserves manual color overrides when series indices change
+		series_manager.update_persistent_styles_for_renumbering(axis, index);
 		
-		// Renumber remaining series
+		// Renumber the visible titles of the remaining series
 		series_manager.series_definitions[axis].forEach((series, newIndex) => {
-			const oldId = series.id;
-			const newId = `${axis}-series-${newIndex}`;
-			series.id = newId;
-			
-			// Update DOM element id and associated elements
-			const element = d3.select(`#${oldId}`);
-			if (!element.empty()) {
-				element.attr('id', newId);
-				// Update all child element ids and references
-				element.select('h6').text(`Series ${newIndex + 1}`);
-				// Update all input ids and labels... (this would be more complex in full implementation)
-			}
+			d3.select(`#${series.id}`).select('.series-title').text(`Series ${newIndex + 1}`);
 		});
+		
+		// The axis tracks the first series' column (used by the inspector, etc.)
+		const remaining = series_manager.series_definitions[axis];
+		const first = remaining.length > 0 ? remaining[0] : null;
+		vis.axes[axis].data_name = first && first.column ? first.column : undefined;
 		
 		// Always update axis label after series removal (like x-axis does)
 		series_manager.update_axis_label_direct(axis);
@@ -274,76 +292,35 @@ const series_manager = {
 		file_manager.invoke_file_change_callbacks();
 	},
 	
-	// Update persistent styles when series are renumbered to preserve manual color overrides
-	update_persistent_styles_for_renumbering: (axis) => {
-		if (!vis.files || vis.files.length === 0) return;
+	// Update persistent styles when series are renumbered to preserve manual color overrides.
+	// Style keys embed the series index (`single_file_${axis}_${i}` or
+	// `${file}_${axis}_${i}_${fileIndex}`), so drop the removed index and shift later ones down.
+	update_persistent_styles_for_renumbering: (axis, removedIndex) => {
+		const pattern = /^(.*)_(y|yOther)_(\d+)(_\d+)?$/;
+		const remapKey = (key) => {
+			const match = key.match(pattern);
+			if (!match || match[2] !== axis) return key;
+			const index = parseInt(match[3]);
+			if (index === removedIndex) return null;
+			if (index < removedIndex) return key;
+			return `${match[1]}_${axis}_${index - 1}${match[4] || ''}`;
+		};
 		
-		// Find all existing persistent styles for this axis
-		const axisStyles = {};
-		const axisAssignments = new Map();
-		
-		// Collect existing styles and assignments that match this axis
-		Object.keys(style_manager.styles.persistent_styles).forEach(seriesId => {
-			if (seriesId.includes(`_${axis}_`)) {
-				// Extract the column name from the series definition this style belongs to
-				const parts = seriesId.split('_');
-				const seriesIndex = parseInt(parts[2]);
-				
-				// Find this series in current vis.series to get its column
-				const existingSeries = vis.series.find(s => s.series_id === seriesId);
-				if (existingSeries) {
-					const column = existingSeries.data_columns.y;
-					axisStyles[column] = { 
-						style: { ...style_manager.styles.persistent_styles[seriesId] },
-						originalId: seriesId
-					};
-				}
-				
-				// Also collect automatic assignments
-				const assignment = style_manager.styles.global.automatic_color_assignments.get(seriesId);
-				if (assignment !== undefined) {
-					const column = existingSeries ? existingSeries.data_columns.y : null;
-					if (column) {
-						axisAssignments.set(column, assignment);
-					}
-				}
-			}
+		const oldStyles = style_manager.styles.persistent_styles;
+		const newStyles = {};
+		Object.keys(oldStyles).forEach(key => {
+			const newKey = remapKey(key);
+			if (newKey !== null) newStyles[newKey] = oldStyles[key];
 		});
+		style_manager.styles.persistent_styles = newStyles;
 		
-		// Clean up old entries
-		Object.keys(style_manager.styles.persistent_styles).forEach(seriesId => {
-			if (seriesId.includes(`_${axis}_`)) {
-				delete style_manager.styles.persistent_styles[seriesId];
-			}
+		const assignments = style_manager.styles.global.automatic_color_assignments;
+		const newAssignments = new Map();
+		assignments.forEach((value, key) => {
+			const newKey = remapKey(key);
+			if (newKey !== null) newAssignments.set(newKey, value);
 		});
-		
-		vis.files.forEach(file => {
-			axisAssignments.forEach((assignment, column) => {
-				const oldSeriesId = Object.keys(axisStyles).includes(column) ? 
-					axisStyles[column].originalId : null;
-				if (oldSeriesId) {
-					style_manager.styles.global.automatic_color_assignments.delete(oldSeriesId);
-				}
-			});
-		});
-		
-		// Reassign styles based on the new series definitions
-		series_manager.series_definitions[axis].forEach((seriesDef, newIndex) => {
-			const column = seriesDef.column;
-			
-			if (axisStyles[column]) {
-				// This series had persistent styling - restore it with new ID
-				vis.files.forEach((file, fileIndex) => {
-					const newSeriesId = `${file.local_name}_${axis}_${newIndex}_${fileIndex}`;
-					style_manager.styles.persistent_styles[newSeriesId] = axisStyles[column].style;
-					
-					// Restore automatic assignment if it existed
-					if (axisAssignments.has(column)) {
-						style_manager.styles.global.automatic_color_assignments.set(newSeriesId, axisAssignments.get(column));
-					}
-				});
-			}
-		});
+		style_manager.styles.global.automatic_color_assignments = newAssignments;
 	},
 	
 	apply_series_search: (seriesId) => {
@@ -403,8 +380,9 @@ const series_manager = {
 	
 	handle_series_column_selection: (seriesId, columnData, element) => {
 		// Find the series definition
-		const [axis, , seriesIndex] = seriesId.split('-');
-		const seriesDefinition = series_manager.series_definitions[axis][parseInt(seriesIndex)];
+		const found = series_manager.find_series(seriesId);
+		if (!found) return;
+		const { axis, index: seriesIndex, definition: seriesDefinition } = found;
 		
 		// Update series definition
 		seriesDefinition.column = columnData.key;
@@ -423,7 +401,7 @@ const series_manager = {
 		}
 		
 		// Set axis data_name for the first series (needed for axis labels to appear)
-		if (parseInt(seriesIndex) === 0) {
+		if (seriesIndex === 0) {
 			vis.axes[axis].data_name = columnData.key;
 			vis.axes[axis].data_type = columnData.scale || 'linear';
 		}
@@ -440,7 +418,7 @@ const series_manager = {
 			d3.select(`#${seriesId}-data-trans-linear`).property('checked', false);
 			
 			// Suggest logarithmic axis scale for the first series
-			if (parseInt(seriesIndex) === 0) {
+			if (seriesIndex === 0) {
 				d3.select(`#${axis}-scale-log`).property('checked', true);
 				d3.select(`#${axis}-scale-linear`).property('checked', false);
 				vis.axes[axis].type = 'log';
@@ -457,7 +435,7 @@ const series_manager = {
 			d3.select(`#${seriesId}-data-trans-exp`).property('checked', false);
 			
 			// Suggest logarithmic axis scale for the first series
-			if (parseInt(seriesIndex) === 0) {
+			if (seriesIndex === 0) {
 				d3.select(`#${axis}-scale-log`).property('checked', true);
 				d3.select(`#${axis}-scale-linear`).property('checked', false);
 				vis.axes[axis].type = 'log';
@@ -473,7 +451,7 @@ const series_manager = {
 		d3.select(`#${seriesId}-dropdown`).html(d3.select(element).html());
 		
 		// Update the SVG label immediately if it exists (for first series)
-		if (parseInt(seriesIndex) === 0 && vis.have_axis_labels) {
+		if (seriesIndex === 0 && vis.have_axis_labels) {
 			vis.update_axis_labels();
 		}
 		
@@ -586,21 +564,24 @@ const series_manager = {
 	
 	// Auto-create initial series if none exist
 	ensure_initial_series: () => {
-		if (series_manager.series_definitions.y.length === 0 && vis.files.length > 0) {
-			series_manager.add_series_ui('y');
-		}
-		// Only auto-create yOther series if it's not hidden
-		if (series_manager.series_definitions.yOther.length === 0 && vis.files.length > 0 && !d3.select('#yOther-data').classed('d-none')) {
-			series_manager.add_series_ui('yOther');
-		}
+		// Only auto-create once per axis; afterwards an empty axis is the user's choice
+		['y', 'yOther'].forEach(axis => {
+			if (series_manager.initial_series_created[axis]) return;
+			if (vis.files.length === 0) return;
+			// Only auto-create yOther series if it's not hidden
+			if (axis === 'yOther' && d3.select('#yOther-data').classed('d-none')) return;
+			if (series_manager.series_definitions[axis].length === 0) {
+				series_manager.add_series_ui(axis);
+			}
+			series_manager.initial_series_created[axis] = true;
+		});
 	},
 	
 	// Update series dropdown choices for all series
 	refresh_all_series_choices: () => {
 		['y', 'yOther'].forEach(axis => {
-			series_manager.series_definitions[axis].forEach((seriesDef, index) => {
-				const seriesId = `${axis}-series-${index}`;
-				series_manager.update_series_choices(seriesId);
+			series_manager.series_definitions[axis].forEach(seriesDef => {
+				series_manager.update_series_choices(seriesDef.id);
 			});
 		});
 	},
@@ -844,7 +825,7 @@ const series_manager = {
 		seriesDefinition.label = '';
 		
 		// Reset UI elements
-		const seriesId = `${axis}-series-${seriesIndex}`;
+		const seriesId = seriesDefinition.id;
 		
 		// Reset dropdown button to default text
 		const dropdownButton = d3.select(`#${seriesId}-dropdown`);
