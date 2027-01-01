@@ -5,7 +5,7 @@
 import { columnPicker, description, loadDescriptions } from './columns.js';
 import { compact, interact, tidy, valueAt } from './figure.js';
 import { highlighted } from './highlight.js';
-import { KIPP_NEEDS, availablePlots, isShown, quickPlots, unlogAxes } from './quick-plots.js';
+import { FREQUENCIES, KIPP_NEEDS, availablePlots, isShown, quickPlots, unlogAxes } from './quick-plots.js';
 import { availability, renameIn } from './variables.js';
 
 const $ = selector => document.querySelector(selector);
@@ -29,6 +29,7 @@ let plot = {
 	trho: { burning: true, degeneracy: true, radiation: true, gamma1: true, bands: true, mixing: true }, // see "T-rho"
 	hr: { radius: true }, // see "HR diagram"
 	kipp: { mixing: false, burning: false }, // see "Kippenhahn"
+	echelle: { delta_nu: null }, // see "Echelle diagrams"
 	style: loadStyle(), // see "style" below
 };
 let columns = new Set(); // columns that every selected file has
@@ -141,6 +142,9 @@ $('#theme-panel').append(segmented('Theme', [
 // Read only the top of the file: enough for the column pickers to work while
 // Python is still loading.
 async function inspect(file) {
+	if (/\.(h5|hdf5?)$/i.test(file.name)) {
+		throw new Error(`${file.name} is an HDF5 file, which MESA Explorer cannot read. For GYRE, set summary_file_format = 'TXT' in gyre.in and rerun.`);
+	}
 	const lines = (await file.slice(0, 2 ** 20).text()).split('\n');
 	const names = (lines[5] ?? '').trim().split(/\s+/);
 	const values = (lines[6] ?? '').trim().split(/\s+/);
@@ -149,7 +153,13 @@ async function inspect(file) {
 	}
 	const type = names.includes('zone') ? 'profile'
 		: names.includes('model_number') || names.includes('star_age') ? 'history' : 'gyre';
-	return { type, columns: names };
+	return { type, columns: names, ...(type === 'gyre' ? gyreHeader(lines) : {}) };
+}
+
+// GYRE's header, if it has one, sits a line lower than MESA's, which mesa_reader needs to be told
+function gyreHeader(lines) {
+	const [names, values] = [lines[2], lines[3]].map(line => (line ?? '').trim().split(/\s+/));
+	return { freq_units: values[names.indexOf('freq_units')], header: Number.isNaN(Number(names[0])) };
 }
 
 // Runs often share the name history.data, so later copies become history_2.data
@@ -215,6 +225,7 @@ function filesChanged() {
 	columns = new Set(used[0]?.columns.filter(c => used.every(f => f.columns.includes(c))));
 	linear = linearVersions(columns);
 	refreshUsable();
+	if (!files.length) plot.echelle.delta_nu = null; // the next star has its own
 
 	// Start from a sensible plot if nothing currently chosen applies
 	if (used.length && !(has(plot.x.column) && plotted(plot.left).length)) {
@@ -299,6 +310,7 @@ function usePlot({ x, flip = false, left, right = [], log = [], min = {}, kipp =
 	plot.left = { series: left.map(column => ({ column })), log: log.includes('left') || logByDefault(left), min: min.left ?? null };
 	plot.right = { series: right.map(column => ({ column })), log: log.includes('right') || logByDefault(right), min: min.right ?? null };
 	plot.kipp = { mixing: kipp, burning: kipp };
+	plot.echelle = { delta_nu: null };
 }
 
 // Columns, un-logged columns and usable variables: anything a quick plot can use
@@ -307,6 +319,10 @@ const plottable = () => new Set([...known(), ...plot.variables.filter(v => usabl
 function missingTip(quick, type) {
 	const list = names => (names.length === 1 ? names[0] : `one of ${names.slice(0, -1).join(', ')} or ${names.at(-1)}`);
 	const needs = quick.missing.map(list).join(', and ');
+	if (type === 'gyre') {
+		return `${quick.name} needs ${needs}, which ${usedFiles().length > 1 ? 'these files lack' : 'this file lacks'}. `
+			+ 'Add freq and l to summary_item_list in gyre.in and rerun GYRE.';
+	}
 	if (quick.fixed) {
 		return `${quick.name} needs ${needs}, which ${usedFiles().length > 1 ? 'these files lack' : 'this file lacks'}. `
 			+ `Add what is missing to ${type}_columns.list and rerun MESA. Lines such as "mixing_regions 40" and `
@@ -344,7 +360,7 @@ async function useQuickPlot(quick) {
 function drawControls() {
 	const focused = document.activeElement?.closest?.('#controls') && document.activeElement.ariaLabel;
 	drawQuick();
-	$('#controls').replaceChildren(axisControls('x'), axisControls('left'), axisControls('right'), ...trhoControls(), ...hrControls(), ...kippControls(), variableControls(), ...noteControls(), figureControls(), styleControls());
+	$('#controls').replaceChildren(axisControls('x'), axisControls('left'), axisControls('right'), ...trhoControls(), ...hrControls(), ...kippControls(), ...echelleControls(), variableControls(), ...noteControls(), figureControls(), styleControls());
 
 	// Redrawing replaces the focused control, so put keyboard users back on it
 	const again = focused && [...$('#controls').querySelectorAll('[aria-label]')].find(n => n.ariaLabel === focused);
@@ -397,7 +413,7 @@ function clearLimits(axis) {
 }
 
 // Each group of controls is a card headed by a mathematical glyph
-const GLYPHS = { x: 'x', left: 'y', right: 'y′', trho: 'ρ', hr: 'R', kipp: 'M', variables: 'ƒ', notes: '¶', figure: '□', style: '◐' };
+const GLYPHS = { x: 'x', left: 'y', right: 'y′', trho: 'ρ', hr: 'R', kipp: 'M', echelle: 'ν', variables: 'ƒ', notes: '¶', figure: '□', style: '◐' };
 const SECTION_IDS = { x: 'axis-x', left: 'axis-left', right: 'axis-right', figure: 'figure-settings' };
 
 function section(key, title, ...extras) {
@@ -543,6 +559,8 @@ function showHints() {
 			const input = $(`[data-limit=${side}-${name}]`);
 			if (input) input.placeholder = range ? compact(tidy(pick(range.start, range.end), range)) : name;
 		}
+		const separation = $('#delta-nu');
+		if (separation) separation.placeholder = view?.deltaNu ? compact(Number(view.deltaNu.toPrecision(5))) : 'Type a value';
 		const label = $(`[data-auto=${side}]`);
 		if (label) label.placeholder = plainMath(plot[side].auto) || 'Axis label';
 	}
@@ -579,6 +597,7 @@ function seriesRow(side, series, i) {
 	const name = `${SIDES[side]} series ${i + 1}`;
 	const swatch = button('', 'swatch', () => openStyle(series, swatch), { ariaLabel: `Style of ${name}`, title: 'Color and line style' });
 	drawSwatch(swatch, series);
+	if (isEchelle()) Object.assign(swatch, { disabled: true, title: `Markers show the degree l, and colors show the ${usedFiles().length > 1 ? 'file' : 'degree too'}` });
 	const column = picker(series.column, name, chosen => {
 		Object.assign(series, { column: chosen, label: '' });
 		Object.assign(axis, { label: '', log: logByDefault(axis.series.map(s => s.column).filter(Boolean)) });
@@ -1215,6 +1234,47 @@ function kippControls() {
 	return [set];
 }
 
+// ------------------------------------------------------ Echelle diagrams
+//
+// GYRE frequencies against themselves, folded by the large separation. Must
+// match mesa_script.py.
+
+const isEchelle = () => usedFiles()[0]?.type === 'gyre' && FREQUENCIES.includes(plot.x.column) && columns.has(plot.x.column)
+	&& columns.has('l') && !variableNamed(plot.x.column) && !plotted(plot.right).length
+	&& plotted(plot.left).length === 1 && plotted(plot.left)[0].column === plot.x.column;
+const echelleSpec = () => (isEchelle() ? { delta_nu: plot.echelle.delta_nu } : null);
+
+function echelleControls() {
+	if (!isEchelle()) return [];
+	const input = textbox('Large separation', plot.echelle.delta_nu ?? '', () => {
+		const text = input.value.trim();
+		const value = text === '' ? null : Number(text);
+		const bad = value !== null && !(Number.isFinite(value) && value > 0);
+		input.classList.toggle('is-invalid', bad);
+		if (bad || value === plot.echelle.delta_nu) return;
+		plot.echelle.delta_nu = value;
+		update();
+	}, { id: 'delta-nu', inputMode: 'decimal', title: 'In the units of the frequencies. Use ↑ and ↓ to nudge it' });
+	input.onkeydown = event => {
+		if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+		event.preventDefault();
+		const now = Number(input.value || input.placeholder);
+		if (!(now > 0)) return;
+		// A thousandth at a time, or a tenth of that with shift: ridges tilt quickly
+		const step = 10 ** Math.floor(Math.log10(now)) / (event.shiftKey ? 1000 : 100);
+		input.value = Number((now + (event.key === 'ArrowUp' ? step : -step)).toPrecision(8));
+		input.oninput();
+	};
+	const set = section('echelle', 'Echelle extras');
+	set.append(
+		element('div', 'field', {}, element('span', '', { textContent: 'Δν' }), input),
+		element('div', 'form-text mt-1 mb-0', {
+			textContent: 'The large separation. Left empty, it is the typical spacing of the l = 0 modes. Adjust it until the ridges stand straight.',
+		}));
+	queueMicrotask(showHints);
+	return [set];
+}
+
 // ---------------------------------------------------------- undo and redo
 
 const past = [];
@@ -1302,7 +1362,7 @@ function describePlot() {
 	const { figure, notes } = plot;
 	const side = axis => ({ ...axis, series: plotted(axis).map(s => ({ ...s, style: s.style ?? unconnected() })) });
 	return {
-		files: usedFiles().map(({ name, original, type, label, color }) => ({ name, original, type, label, color })),
+		files: usedFiles().map(({ name, original, type, label, color, freq_units, header }) => ({ name, original, type, label, color, freq_units, header })),
 		x: { ...plot.x, column: has(plot.x.column) ? plot.x.column : '' },
 		left: side(plot.left),
 		right: side(plot.right),
@@ -1310,6 +1370,7 @@ function describePlot() {
 		trho: trhoSpec(),
 		hr: hrSpec(),
 		kipp: kippSpec(),
+		echelle: echelleSpec(),
 		variables: plot.variables
 			.filter(v => usable.get(v.name)?.ok)
 			.map(({ name, applied, label, units }) => ({ name, expression: applied, label, units })),

@@ -30,7 +30,7 @@ os.environ["MESA_DIR"] = "/mesa"
 os.makedirs("/work", exist_ok=True)
 os.chdir("/work")
 sys.path.insert(0, "/app")
-from mesa_script import (all_series, auto_labels, build_script, check_variables, grouped_notes,
+from mesa_script import (all_series, auto_labels, build_script, check_variables, grouped_notes, is_echelle,
                          name_problems, parse_style, style_problem, style_value)
 
 # Scripts end with plt.show(), which has nothing to do in here.
@@ -38,6 +38,11 @@ warnings.filterwarnings("ignore", message=".*non-interactive.*")
 
 # Scripts are run verbatim; remembering parsed files just makes reruns quick.
 mesa_reader.MesaData = functools.lru_cache(maxsize=None)(mesa_reader.MesaData)
+
+# (a cached function has none of the class's own methods, and scripts may use this one)
+def set_header_name_line(line=2):
+    mesa_reader.MesaData.header_names_line = line
+mesa_reader.MesaData.set_header_name_line = set_header_name_line
 
 # Likewise for mkipp2, which traces every region when it reads a history.
 class Diagrams(dict):
@@ -95,17 +100,29 @@ FACTS = {
     "history": ["model_number", "star_age", "star_mass", "center_h1", "center_he4",
                 "log_Teff", "log_L", "log_center_T", "log_center_Rho"],
     "profile": ["zone", "mass", "logR", "logT", "logRho", "h1", "he4"],
+    "gyre": ["l", "m", "n_pg", "n_p", "n_g"],
 }
 
+def read(file):
+    known = file["name"].endswith((".data", ".log"))
+    return mesa_reader.MesaData(file["name"], **({} if known else {"file_type": "log"}))
+
 def curves():
-    """Every drawn curve as (file, column, axes, line)."""
+    """Every drawn curve as (file, column, axes, line, which row each of its points is)."""
     fig, spec = current["fig"], current["spec"]
+    if is_echelle(spec):  # one curve for each degree
+        lines = iter(fig.axes[0].get_lines())
+        for file in spec["files"]:
+            degrees = read(file).l
+            for degree, line in zip(np.unique(degrees), lines):
+                yield file, spec["x"]["column"], fig.axes[0], line, np.flatnonzero(degrees == degree)
+        return
     for i, side in enumerate(("left", "right")):
         series = (spec.get(side) or {}).get("series", [])
         if series:
             pairs = [(f, s["column"]) for f in spec["files"] for s in series]
             for (file, column), line in zip(pairs, fig.axes[i].get_lines()):
-                yield file, column, fig.axes[i], line
+                yield file, column, fig.axes[i], line, np.arange(len(line.get_xdata()))
 
 def find_point(query_json):
     query = json.loads(query_json)
@@ -113,7 +130,7 @@ def find_point(query_json):
         return None
     size = current["fig"].bbox.size
     best = None
-    for file, column, ax, line in curves():
+    for file, column, ax, line, rows in curves():
         with np.errstate(all="ignore"):
             pixels = ax.transData.transform(np.column_stack(line.get_data()).astype(float))
         if "near" in query:
@@ -121,25 +138,25 @@ def find_point(query_json):
             inside = ax.bbox.padded(1)
             seen = (pixels >= inside.min).all(axis=1) & (pixels <= inside.max).all(axis=1)
             distance[~seen | ~np.isfinite(distance)] = np.inf
-            row = int(distance.argmin())
-            if distance[row] < (best[0] if best else 0.06 * size[0]):
-                best = distance[row], file, column, row, pixels
+            at = int(distance.argmin())
+            if distance[at] < (best[0] if best else 0.06 * size[0]):
+                best = distance[at], file, column, int(rows[at]), pixels[at]
         elif file["name"] == query["file"] and column == query["column"]:
-            row = min(max(query["row"], 0), len(pixels) - 1)
-            best = 0, file, column, row, pixels
-            break
+            row = min(max(query["row"], 0), int(rows[-1]))
+            if row in rows:
+                best = 0, file, column, row, pixels[int(np.flatnonzero(rows == row)[0])]
+                break
     if best is None:
         return None
-    _, file, column, row, pixels = best
-    known = file["name"].endswith((".data", ".log"))
-    data = mesa_reader.MesaData(file["name"], **({} if known else {"file_type": "log"}))
+    _, file, column, row, pixel = best
+    data = read(file)
     shown = [current["spec"]["x"]["column"], column]
     facts = [c for c in FACTS.get(file["type"], []) if data.in_data(c)]
     number = lambda v: str(int(v)) if float(v).is_integer() and abs(v) < 1e7 else f"{v:.5g}"
     # A variable is a function the script defined, and wins over a column of the same name
     variables = {v["name"] for v in current["spec"].get("variables") or []}
     value = lambda c: (current["names"][c](data) if c in variables and c in current["names"] else data.data(c))[row]
-    place = pixels[row] / size
+    place = pixel / size
     return {
         "file": file["name"], "column": column, "row": row,
         "model": int(data.model_number[row]) if data.in_data("model_number") else None,
@@ -216,12 +233,15 @@ def make(spec_json, format, dpi):
         plt.close("all")
         buffer = io.BytesIO()
         names = {"__name__": "__main__"}
+        set_header_name_line()
         with matplotlib.rc_context():  # settings in one script must not reach the next
             exec(compile(out["script"], "figure.py", "exec"), names)
             plt.gcf().savefig(buffer, format=format, dpi=dpi)
         out["image"] = buffer.getvalue()
         current.update(fig=plt.gcf(), spec=spec, names=names)
         out["view"] = view(plt.gcf(), spec)
+        if is_echelle(spec) and np.isfinite(names["delta_nu"]):
+            out["view"]["deltaNu"] = float(names["delta_nu"])
     except Exception as error:
         out["error"] = "".join(traceback.format_exception_only(error)).strip()
     return out

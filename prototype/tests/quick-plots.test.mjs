@@ -51,3 +51,13 @@ test('the quick plot on screen is recognized, un-logged or not', () => {
 	assert.ok(isShown({ ...masses, kipp: true }, masses, true) && !isShown({ ...masses, kipp: true }, masses, false));
 	assert.ok(!isShown(masses, masses, true));
 });
+
+test('an echelle diagram needs frequencies and degrees in the GYRE file', () => {
+	const echelle = names => quickPlots('gyre', new Set(names))[0];
+	const ready = echelle(['Re(freq)', 'Im(freq)', 'l']);
+	assert.equal(ready.missing, undefined);
+	assert.deepEqual([ready.x, ready.left], ['Re(freq)', ['Re(freq)']]);
+	assert.ok(isShown(ready, { x: 'Re(freq)', left: ['Re(freq)'], right: [] }, false));
+	assert.deepEqual(echelle(['Re(freq)']).missing, [['l']]);
+	assert.deepEqual(echelle(['l']).missing, [['Re(freq)', 'freq_re', 'freq']]);
+});

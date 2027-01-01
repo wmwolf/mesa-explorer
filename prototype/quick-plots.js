@@ -13,6 +13,9 @@
 // What mkipp2 reads from a history, besides the regions of one kind or the other
 export const KIPP_NEEDS = [['mix_type_1', 'burn_type_1'], 'star_mass', 'star_age', 'model_number', 'log_R'];
 
+// How GYRE's text summaries name mode frequencies: as the real part, or as some scripts rename it
+export const FREQUENCIES = ['Re(freq)', 'freq_re', 'freq'];
+
 export const QUICK_PLOTS = {
 	history: [
 		{ name: 'HR diagram', x: 'log_Teff', flip: true, left: ['log_L'] },
@@ -38,7 +41,8 @@ export const QUICK_PLOTS = {
 		{ name: 'Mixing', x: 'mass', left: ['log_D_mix'] },
 		{ name: 'Propagation', x: 'mass', left: ['log_brunt_nu', 'log_lamb_Sl1'] },
 	],
-	gyre: [],
+	// Frequency against itself: see "Echelle diagrams" in app.js
+	gyre: [{ name: 'Echelle', x: FREQUENCIES, left: [FREQUENCIES], needs: [FREQUENCIES, 'l'] }],
 };
 
 // Every quick plot for this file type, with the columns it can use, and

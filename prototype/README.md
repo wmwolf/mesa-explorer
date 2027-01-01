@@ -94,6 +94,14 @@ alone, so it needs `mixing_regions` and/or `burning_regions` in
 need as well. For shading from profiles, density contours, or radius in place
 of mass, use mkipp2 directly.
 
+GYRE frequencies plotted against themselves become an echelle diagram, as the
+Echelle quick plot does: they are folded by the large separation Δν, and markers
+show the degree l. Left alone, Δν is the median spacing of the l = 0 modes (of
+the first file, if there are several). It needs `freq` and `l` in GYRE's
+`summary_item_list`, and `summary_file_format = 'TXT'`. Adding `freq_units` puts
+units on the axes. Summaries that save values for the whole star, such as
+`M_star`, have a header mesa_reader cannot read, so scripts have it skip that.
+
 mkipp2 is not on PyPI, so `vendor/` has a wheel built from its unmodified
 source at commit 937484f, two commits after version 0.3 and much faster at
 drawing. mkipp2 is under the GPL, version 2, not this project's MIT license;
@@ -118,5 +126,5 @@ node --test prototype/tests/*.test.mjs
 ## Not here yet
 
 Compared with the main app: color schemes, opacity, marker sizes and panning.
-Plots cannot be saved and reopened. GYRE summaries work, and start out as
-points, but have only been tried with a made-up file.
+Plots cannot be saved and reopened. There is no period echelle diagram for
+g modes.

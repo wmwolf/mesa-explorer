@@ -68,7 +68,8 @@ h1 { margin: 0; line-height: 0; }
 .section details { margin-top: .4rem; }
 .series { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr) 1.6rem; gap: .3rem; align-items: center; margin-bottom: .35rem; }
 .swatch { height: 31px; padding: 0; border: 1px solid var(--bs-border-color); border-radius: var(--bs-border-radius); background: #fff; display: grid; place-items: center; }
-.swatch:hover { border-color: var(--bs-body-color); }
+.swatch:disabled { opacity: .45; }
+.swatch:not(:disabled):hover { border-color: var(--bs-body-color); }
 .remove { border: 0; background: none; color: var(--bs-secondary-color); font-size: 1.1rem; line-height: 1; padding: .2rem; }
 .remove:hover { color: var(--danger); }
 details { font-size: .85rem; }
@@ -187,4 +188,4 @@ dialog { width: min(52rem, 94vw); max-height: 88vh; padding: 1rem; color: inheri
 #quick button.unavailable:hover { background: none; }
 .reference-checks { display: grid; gap: .15rem; font-size: .85rem; }
 /* what one kind of plot can add: tints of the brand's rose */
-.section-trho, .section-hr, .section-kipp { --accent: var(--rose); --accent-bg: var(--rose-subtle); }
+.section-trho, .section-hr, .section-kipp, .section-echelle { --accent: var(--rose); --accent-bg: var(--rose-subtle); }

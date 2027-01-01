@@ -21,8 +21,12 @@ A plot description ("spec") looks like this; anything marked * is optional:
                 "burning": "eps_nuc" or ["pp", "cno", "tri_alpha"], "mixing": true},
       "hr"*: {"lines": ["radius"]},
       "kipp"*: {"mixing": true, "burning": true},
+      "echelle"*: {"delta_nu": 135.1 or null (estimate it)},
       "legend"*: {"show": true, "loc": "best"}
     }
+
+    A GYRE file may also have "freq_units"* (GYRE's name for them, such as "UHZ")
+    and "header"* (true if it saves values for the whole star, such as M_star).
 
     axis options*:   "label", "log", "flip", "min", "max"
     series options*: "label", "color", "style" (a line style or "points"), "width"
@@ -745,6 +749,77 @@ def kipp_decorations(spec, twin):
     return lines, {"mkipp2", "PathPatch"}
 
 
+# ----------------------------------------------------------- echelle diagrams
+#
+# GYRE frequencies against themselves would be a diagonal line, so that choice
+# of columns means an echelle diagram: frequencies folded by the large
+# separation, which stacks the modes of each degree l into a ridge.
+
+FREQUENCIES = {"Re(freq)", "freq_re", "freq"}
+FREQ_UNITS = {"HZ": "Hz", "UHZ": "μHz", "RAD_PER_SEC": "rad/s", "CYC_PER_DAY": "cycles/day"}
+MARKERS = "o^sDv<P*"  # for l = 0, 1, 2, ...
+
+
+def is_echelle(spec):
+    """Whether the plot is GYRE frequencies folded by the large separation."""
+    x, left = spec["x"]["column"], [s["column"] for s in spec["left"]["series"]]
+    return (spec.get("echelle") is not None and x in FREQUENCIES and left == [x] and x not in variable_names(spec)
+            and not (spec.get("right") or {}).get("series") and all(f.get("type") == "gyre" for f in spec["files"]))
+
+
+def echelle_labels(spec):
+    """Axis labels (x, y), with units if every file says it uses the same ones."""
+    units = {FREQ_UNITS.get(f.get("freq_units")) for f in spec["files"]}
+    units = to_mathtext(units.pop() or "") if len(units) == 1 else ""
+    brackets = (spec.get("style") or {}).get("units", "[]") == "[]"
+    return tuple(with_units(name, units, False, brackets) for name in (r"Frequency modulo $\Delta\nu$", "Frequency"))
+
+
+def echelle_lines(spec, var, group):
+    """Code that draws the modes: (drawing, legend handles)."""
+    freq = column(var, spec["x"]["column"])
+    files, chosen = spec["files"], spec["echelle"].get("delta_nu")
+    many = len(files) > 1
+    lines = ["", "# Echelle diagram: folding by the large separation stacks the modes of each degree l into a ridge"]
+    if chosen:
+        lines.append(f"delta_nu = {py_num(chosen)}  # large separation, in the units of the frequencies")
+    else:
+        one = "first" if many else var
+        if many:
+            lines.append(f"first = next(iter({group}.values()))  # one separation for all, so the ridges can be compared")
+        lines += [
+            f"lowest = np.unique({column(one, spec['x']['column'])}[{one}.l == {one}.l.min()])  # the lowest degree, usually l = 0",
+            "if len(lowest) < 2:",
+            '    raise ValueError("There are too few modes to estimate the large separation, so set it yourself.")',
+            "delta_nu = np.median(np.diff(lowest))  # their typical spacing; adjust it to straighten the ridges",
+        ]
+    lines.append(f"markers = {py_str(MARKERS)}  # for l = 0, 1, 2, ...")
+
+    def modes(color, label=""):
+        return [
+            f"for degree in np.unique({var}.l):",
+            f"    freq = {freq}[{var}.l == degree]",
+            f'    ax.plot(freq % delta_nu, freq, color={color}, linestyle="none", marker=markers[degree % len(markers)],',
+            f"            markersize=5{label})",
+        ]
+
+    handles = []
+    if many:
+        colors = [f.get("color") or f"C{i}" for i, f in enumerate(files)]
+        lines += [f"colors = [{', '.join(map(py_str, colors))}]", "", "# color shows the file; the marker shows the degree",
+                  f"for {var}, color in zip({group}.values(), colors):"]
+        lines += ["    " + line for line in modes("color")]
+        handles = [
+            f"degrees = np.unique(np.concatenate([{var}.l for {var} in {group}.values()]))",
+            'handles = [Line2D([], [], color="gray", linestyle="none", marker=markers[degree % len(markers)],',
+            '                  label=rf"$\\ell = {degree}$") for degree in degrees]',
+            f"handles += [Line2D([], [], color=color, label=label) for label, color in zip({group}, colors)]",
+        ]
+    else:
+        lines += modes('f"C{degree % 10}"', ', label=rf"$\\ell = {degree}$"')
+    return [*lines, "ax.set_xlim(0, delta_nu)"], handles
+
+
 # ------------------------------------------------------------------- style
 
 # Settings a style may not change here, and why
@@ -960,6 +1035,9 @@ def auto_labels(spec, metadata):
     metadata = with_variable_labels(spec, metadata)
     brackets = (spec.get("style") or {}).get("units", "[]") == "[]"
     right = spec.get("right") or {}
+    if is_echelle(spec):
+        x, left = echelle_labels(spec)
+        return {"x": x, "left": left, "right": ""}
     return {
         "x": auto_label([spec["x"]["column"]], metadata, brackets),
         "left": auto_label([s["column"] for s in spec["left"]["series"]], metadata, brackets),
@@ -1069,7 +1147,8 @@ def note_lines(spec, var, group, labels):
         if by_model:
             out.append(f"    i = {var}.index_of_model_number(model)")
         variables = variable_names(spec)
-        point = f'({quantity(var, x, variables)}[i], {quantity(var, series["column"], variables)}[i])'
+        fold = " % delta_nu" if is_echelle(spec) else ""
+        point = f'({quantity(var, x, variables)}[i]{fold}, {quantity(var, series["column"], variables)}[i])'
         out.append(f"    point = {point}")
         out.append(
             f'    {ax}.annotate(text, point, offset, textcoords="offset points", ha="center",'
@@ -1111,7 +1190,8 @@ def build_script(spec, metadata=None):
     many_files, many_series = len(files) > 1, len(series) > 1
     decorated = bool(trho_axes(spec)) and len(files) == 1 and any((spec.get("trho") or {}).get(k) for k in ("burning", "mixing"))
     regions = kipp_regions(spec)
-    show_legend = legend["show"] and (many_files or many_series or decorated or "mixing" in regions)
+    echelle = is_echelle(spec)
+    show_legend = legend["show"] and (echelle or many_files or many_series or decorated or "mixing" in regions)
 
     types = {f.get("type") for f in files}
     kind = types.pop() if len(types) == 1 else None
@@ -1120,6 +1200,9 @@ def build_script(spec, metadata=None):
 
     # ---- read
     read = []
+    if any(f.get("header") for f in files):
+        read += ["# GYRE's header is laid out differently from MESA's, so have mesa_reader skip it",
+                 "mr.MesaData.set_header_name_line(1)"]
     if many_files:
         read.append(f"{group} = {{")
         for file, label in zip(files, file_labels):
@@ -1142,7 +1225,10 @@ def build_script(spec, metadata=None):
         return f'{ax}.plot({", ".join(args)})'
 
     handles = []
-    if many_files:
+    if echelle:
+        modes, handles = echelle_lines(spec, var, group)
+        draw += modes
+    elif many_files:
         custom = any(f.get("color") for f in files)
         if custom:
             colors = [f.get("color") or f"C{i}" for i, f in enumerate(files)]
@@ -1238,7 +1324,7 @@ def build_script(spec, metadata=None):
     if functions:
         definitions += ([""] if definitions else []) + ["# quantities built from columns"] + functions
 
-    needs |= decoration_needs | reference_needs | kipp_needs
+    needs |= decoration_needs | reference_needs | kipp_needs | ({"numpy"} if echelle else set())
     imports = ["from pathlib import Path", "", "import matplotlib.pyplot as plt", "import mesa_reader as mr"]
     if "os" in needs:
         imports.insert(0, "import os")
