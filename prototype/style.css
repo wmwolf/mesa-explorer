@@ -186,5 +186,5 @@ dialog { width: min(52rem, 94vw); max-height: 88vh; padding: 1rem; color: inheri
 #quick button.unavailable { color: var(--bs-secondary-color); border-color: var(--bs-border-color); border-style: dashed; cursor: help; }
 #quick button.unavailable:hover { background: none; }
 .reference-checks { display: grid; gap: .15rem; font-size: .85rem; }
-/* what one kind of plot can add: the brand's amber on midnight */
-.section-trho, .section-hr, .section-kipp { --accent: var(--amber); --accent-bg: var(--ink-tile); }
+/* what one kind of plot can add: tints of the brand's rose */
+.section-trho, .section-hr, .section-kipp { --accent: var(--rose); --accent-bg: var(--rose-subtle); }
