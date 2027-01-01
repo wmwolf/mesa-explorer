@@ -604,10 +604,8 @@ vis = {
 				
 				// Apply marker interval filtering based on series-specific marker_every setting
 				const markerEvery = series.style.marker_every || 1;
-				const x_min = data_utils.min_data('x');
-				const x_max = data_utils.max_data('x');
-				const y_min = data_utils.min_data(yAxis);
-				const y_max = data_utils.max_data(yAxis);
+				const [x_min, x_max] = data_utils.ordered_limits('x');
+				const [y_min, y_max] = data_utils.ordered_limits(yAxis);
 				
 				const reducedData = series.data.filter((d, i) => {
 					const x = data_utils.series_accessor(series, 'x')(d);
@@ -615,6 +613,7 @@ vis = {
 					let res = i % markerEvery === 0;
 					res = res && x >= x_min && x <= x_max;
 					res = res && y >= y_min && y <= y_max;
+					res = res && isFinite(vis.axes.x.scale(x)) && isFinite(vis.axes[yAxis].scale(y));
 					return res;
 				});
 				const symbol = d3.symbol()
@@ -643,8 +642,11 @@ vis = {
 				
 				const x = data_utils.series_accessor(series, 'x');
 				const y = data_utils.series_accessor(series, 'y');
+				// Skip points that have no pixel position (e.g. values <= 0 on a log
+				// axis); otherwise one NaN invalidates the entire path
 				const line_maker = d3
 					.line()
+					.defined(d => isFinite(vis.axes.x.scale(x(d))) && isFinite(vis.axes[yAxis].scale(y(d))))
 					.x(d => vis.axes.x.scale(x(d)))
 					.y(d => vis.axes[yAxis].scale(y(d)));
 				
