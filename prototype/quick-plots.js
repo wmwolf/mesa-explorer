@@ -6,7 +6,7 @@
 // If any axis's log columns span a full decade in the files at hand, every log
 // column in the plot is shown un-logged on a log axis instead (see unlogAxes),
 // so the same list suits a main-sequence model and a giant. `log` forces log
-// axes, and `min` sets lower limits, for columns that are already linear.
+// axes, and `min` and `max` set limits, for columns that are already linear.
 // `needs` lists columns the files themselves must have, though no axis shows
 // them, and `kipp` shades mixing and burning regions.
 
@@ -32,7 +32,7 @@ export const QUICK_PLOTS = {
 	],
 	profile: [
 		{ name: 'T–ρ', x: 'logRho', left: ['logT'] },
-		{ name: 'Composition', x: 'mass', left: ['h1', 'he4', 'c12', 'n14', 'o16'] },
+		{ name: 'Composition', x: 'mass', left: ['h1', 'he4', 'c12', 'n14', 'o16'], log: ['left'], min: { left: 7e-6 }, max: { left: 1.5 } },
 		{ name: 'X, Y, Z', x: 'mass', left: ['x_mass_fraction_H', 'y_mass_fraction_He', 'z_mass_fraction_metals'] },
 		{ name: 'Structure', x: 'mass', left: ['logT'], right: ['logRho'] },
 		{ name: 'Pressure and entropy', x: 'mass', left: ['logP'], right: ['entropy'] },

@@ -30,6 +30,7 @@ dev/production switch, because every local path is relative.
 | `columns.js` | Column descriptions and the searchable column picker. |
 | `figure.js` | Dragging and clicking on the figure. |
 | `highlight.js` | Syntax highlighting for the script preview. |
+| `files.js` | Names for files, and the order of stepping through them. |
 | `quick-plots.js` | The one-click plots. Add to the list to offer more. |
 | `variables.js` | Which columns a variable needs, so the page knows which files can plot it. |
 | `mesa_script.py` | Turns a plot description into a readable script. Plain Python, no dependencies. |
@@ -108,6 +109,12 @@ drawing. mkipp2 is under the GPL, version 2, not this project's MIT license;
 the wheel contains its license and its complete source. To update it, run
 `pip wheel --no-deps git+https://github.com/zingale/mkipp2` and change the
 file name in `worker.js`.
+
+‹ and › beside the files menu, or the left and right arrow keys, show the same
+plot for one file after another, keeping any zoom. Each file's name in the menu
+is the one legends use. To name many at once, ⋯ in the menu takes a pattern such
+as `Model {model_number}` or `{star_age/1e9:.2f} Gyr`, filled in from each
+file's header (and a history's first row).
 
 With more than ten files added at once, only the first is plotted; the files
 menu has All and None, a filter, and shift-click to choose a run of files.

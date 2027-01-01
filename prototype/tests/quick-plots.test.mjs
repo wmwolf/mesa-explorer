@@ -52,6 +52,11 @@ test('the quick plot on screen is recognized, un-logged or not', () => {
 	assert.ok(!isShown(masses, masses, true));
 });
 
+test('composition shows trace elements', () => {
+	const plot = quickPlots('profile', new Set(['mass', 'h1', 'c12'])).find(({ name }) => name === 'Composition');
+	assert.deepEqual([plot.left, plot.log, plot.min, plot.max], [['h1', 'c12'], ['left'], { left: 7e-6 }, { left: 1.5 }]);
+});
+
 test('an echelle diagram needs frequencies and degrees in the GYRE file', () => {
 	const echelle = names => quickPlots('gyre', new Set(names))[0];
 	const ready = echelle(['Re(freq)', 'Im(freq)', 'l']);

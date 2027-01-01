@@ -4,6 +4,7 @@
 
 import { columnPicker, description, loadDescriptions } from './columns.js';
 import { compact, interact, tidy, valueAt } from './figure.js';
+import { NAME_PATTERNS, clue, defaultLabel, distinct, fillName, neighbor, stem, valuesIn } from './files.js';
 import { highlighted } from './highlight.js';
 import { FREQUENCIES, KIPP_NEEDS, availablePlots, isShown, quickPlots, unlogAxes } from './quick-plots.js';
 import { availability, renameIn } from './variables.js';
@@ -18,7 +19,7 @@ const VARIABLES_KEY = 'mesa-explorer-variables';
 const STYLE_KEY = 'mesa-explorer-style';
 let nextVariable = 1;
 
-const files = []; // {name, original, type, columns, label, color, use}
+const files = []; // {name, original, type, columns, values, clue, label, color, use}
 let plot = {
 	x: { column: '' },
 	left: { series: [] },
@@ -112,6 +113,21 @@ function message(text) {
 	$('#message').hidden = !text;
 }
 
+// A passing remark at the bottom of the page, with a way back to an earlier state
+let toastTimer;
+function hideToast() {
+	clearTimeout(toastTimer);
+	$('#toast').hidden = true;
+}
+function toast(text, target) {
+	hideToast();
+	$('#toast').replaceChildren(element('span', '', { textContent: text }),
+		button('Undo', 'undo', () => { remember(); travel(target - position); }),
+		button('×', '', hideToast, { ariaLabel: 'Dismiss' }));
+	$('#toast').hidden = false;
+	toastTimer = setTimeout(hideToast, 15_000);
+}
+
 // Panels open beside whatever button opened them
 function showPanel(panel, anchor) {
 	const box = anchor.getBoundingClientRect();
@@ -153,7 +169,8 @@ async function inspect(file) {
 	}
 	const type = names.includes('zone') ? 'profile'
 		: names.includes('model_number') || names.includes('star_age') ? 'history' : 'gyre';
-	return { type, columns: names, ...(type === 'gyre' ? gyreHeader(lines) : {}) };
+	const inside = valuesIn(type, lines);
+	return { type, columns: names, values: inside, clue: clue(type, inside), ...(type === 'gyre' ? gyreHeader(lines) : {}) };
 }
 
 // GYRE's header, if it has one, sits a line lower than MESA's, which mesa_reader needs to be told
@@ -187,7 +204,7 @@ async function addFiles(list) {
 			const buffer = await file.arrayBuffer();
 			const name = uniqueName(file.name);
 			first ??= info.type;
-			const entry = { ...info, name, original: file.name, label: name, use: true };
+			const entry = { ...info, name, original: file.name, label: defaultLabel(file.name, files.map(f => f.label)), use: true };
 			files.push(entry);
 			added.push(entry);
 			worker.postMessage({ type: 'add', name, buffer }, [buffer]);
@@ -209,7 +226,7 @@ async function addFiles(list) {
 	if (!first) return;
 	filesChanged();
 	if (many) {
-		message(`Added ${added.length} files and plotted the first. Choose which to plot in the files menu.`);
+		message(`Added ${added.length} files and plotted the first. Step through them with ‹ and › (or the arrow keys), or choose which to plot in the files menu.`);
 		$('#files-panel').showPopover();
 	}
 }
@@ -220,8 +237,12 @@ function removeFile(file) {
 	filesChanged();
 }
 
+let plottedBefore = []; // the files that were plotted until now
+
 function filesChanged() {
 	const used = usedFiles();
+	const before = plottedBefore;
+	plottedBefore = used;
 	columns = new Set(used[0]?.columns.filter(c => used.every(f => f.columns.includes(c))));
 	linear = linearVersions(columns);
 	refreshUsable();
@@ -231,6 +252,7 @@ function filesChanged() {
 	if (used.length && !(has(plot.x.column) && plotted(plot.left).length)) {
 		const [first] = availablePlots(used[0].type, plottable(), columns);
 		const [x, y] = columns;
+		explainReplacement(used, before);
 		if (first) useQuickPlot(first);
 		else usePlot({ x, left: y ? [y] : [] });
 	}
@@ -239,12 +261,26 @@ function filesChanged() {
 	update();
 }
 
+// Say why the plot is about to give way to a default one, if there was a plot
+// that can be brought back
+function explainReplacement(used, before) {
+	const wanted = [plot.x.column, ...plot.left.series.map(s => s.column)].filter(Boolean);
+	const lacking = [...new Set(wanted.filter(name => !has(name)))];
+	if (position < 0 || !lacking.length || !before.length || !before.every(f => files.includes(f))) return;
+	const some = lacking.length > 3 ? [...lacking.slice(0, 2), `${lacking.length - 2} more`] : lacking;
+	const list = some.length === 1 ? some[0] : `${some.slice(0, -1).join(', ')} or ${some.at(-1)}`;
+	const who = used.length === 1 ? `${used[0].label} has` : 'These files do not all have';
+	toast(`${who}${used.length === 1 ? ' no' : ''} ${list}, so this is a default plot. `
+		+ `Undo returns to your plot of ${before.length === 1 ? before[0].label : `${before.length} files`}.`, position);
+}
+
 let fileFilter = '';
 let lastClicked = null; // for shift-clicking a run of files
 
-const shownFiles = () => files.filter(f => `${f.name} ${f.label}`.toLowerCase().includes(fileFilter.toLowerCase()));
+const shownFiles = () => files.filter(f => `${f.original} ${f.label} ${f.clue}`.toLowerCase().includes(fileFilter.toLowerCase()));
 
 function setUse(chosen, use) {
+	remember(); // include a change that has not been drawn yet
 	chosen.forEach(f => (f.use = use));
 	// One file type at a time: the most recently chosen wins
 	const type = use ? chosen.at(-1)?.type : usedFiles()[0]?.type;
@@ -267,7 +303,66 @@ function drawFileTools() {
 	});
 	const all = button('All', 'btn btn-sm btn-link p-0', () => setUse(shownFiles(), true), { ariaLabel: 'Plot every file shown' });
 	const none = button('None', 'btn btn-sm btn-link p-0', () => setUse(shownFiles(), false), { ariaLabel: 'Plot none of the files shown' });
-	tools.replaceChildren(search, element('div', 'file-tools-row', {}, count, all, none));
+	const more = button('⋯', 'btn btn-sm btn-link p-0 text-decoration-none', () => {
+		$('#file-namer').hidden = !$('#file-namer').hidden;
+		more.ariaExpanded = String(!$('#file-namer').hidden);
+		drawNamer();
+	}, { ariaLabel: 'Name files from their contents', title: 'Name files from their contents', ariaExpanded: String(!$('#file-namer').hidden) });
+	tools.replaceChildren(search, element('div', 'file-tools-row', {}, count, all, none, more));
+	drawNamer();
+}
+
+// Name every file listed from values inside it, by a pattern such as
+// "Model {model_number}"
+const patterns = {}; // what was last typed, for each file type
+const filled = (file, pattern) => fillName(pattern, { ...file.values, file: stem(file.original) });
+
+function drawNamer() {
+	const panel = $('#file-namer');
+	const listed = shownFiles();
+	const sample = listed.find(f => f.use) ?? listed[0];
+	if (panel.hidden || !sample || panel.contains(document.activeElement)) return;
+	const { type } = sample;
+	const same = listed.filter(f => f.type === type);
+	const presets = NAME_PATTERNS[type].filter(([, pattern]) => filled(sample, pattern).text);
+	const kinds = { history: ['history', 'histories'], profile: ['profile', 'profiles'], gyre: ['GYRE file', 'GYRE files'] };
+
+	const input = textbox('Pattern for names', patterns[type] ?? presets[0][1], () => { patterns[type] = input.value; preview(); }, { spellcheck: false });
+	const result = element('div', 'form-text mt-1', { role: 'status' });
+	const apply = button(`Name ${same.length} ${kinds[type][same.length === 1 ? 0 : 1]}`, 'btn btn-sm btn-primary', () => {
+		const names = new Map(same.map(f => [f, filled(f, input.value).text]).filter(([, text]) => text));
+		const taken = files.filter(f => !names.has(f)).map(f => f.label);
+		for (const [file, text] of names) {
+			file.label = distinct(text, taken);
+			taken.push(file.label);
+		}
+		const left = same.length - names.size;
+		drawFiles();
+		update();
+		// (in Safari a clicked button has no focus, so this panel was just drawn anew)
+		panel.querySelector('[role=status]').textContent = `Named ${names.size}.${left ? ` ${left} lacked a value and kept ${left === 1 ? 'its name' : 'their names'}.` : ''} Undo brings the old names back.`;
+	});
+	const preview = () => {
+		const { text, missing, problem } = filled(sample, input.value);
+		input.classList.toggle('is-invalid', !text);
+		apply.disabled = !text;
+		result.textContent = text ? `${sample.original} becomes “${text}”` : problem ?? `${sample.original} has no value called ${missing}.`;
+	};
+	input.onkeydown = event => { if (event.key === 'Enter' && !apply.disabled) { event.preventDefault(); apply.click(); } };
+	const use = pattern => { input.value = patterns[type] = pattern; preview(); };
+	const insert = choice('Insert a value', [['', 'Insert a value…'], ...['file', ...Object.keys(sample.values)].map(name => [name, name])], '', name => {
+		const [from, to] = [input.selectionStart, input.selectionEnd];
+		input.setRangeText(`{${name}}`, from, to, 'end');
+		insert.value = '';
+		use(input.value);
+		input.focus();
+	});
+	panel.replaceChildren(
+		element('div', 'presets', {}, ...presets.map(([name, pattern]) => button(name, 'btn btn-sm btn-link p-0', () => use(pattern), { title: pattern }))),
+		input, result,
+		element('div', 'apply', {}, insert, apply),
+		element('div', 'form-text mb-0', { textContent: `Values come from each file’s header${type === 'history' ? ' and first row' : ''}. You can scale and round them: {star_age/1e9:.2f} Gyr` }));
+	preview();
 }
 
 function drawFiles() {
@@ -275,6 +370,7 @@ function drawFiles() {
 	document.body.classList.toggle('empty', !files.length);
 	if (!files.length) $('#files-panel').hidePopover();
 	$('#files-button').textContent = used.length === 1 ? used[0].label : `${used.length} of ${files.length} files`;
+	drawSteps();
 	drawFileTools();
 	$('#file-list').replaceChildren(...shownFiles().map(file => {
 		const use = element('input', 'form-check-input m-0', { type: 'checkbox', checked: file.use, ariaLabel: `Plot ${file.name}` });
@@ -295,20 +391,61 @@ function drawFiles() {
 		color.oninput = () => { file.color = colorName(color.value); update(); };
 		const label = textbox(`Name for ${file.name} in the legend`, file.label, input => {
 			file.label = input.value;
+			drawSteps();
 			$('#files-button').textContent = used.length === 1 ? used[0].label : `${used.length} of ${files.length} files`;
 			update();
-		}, { title: `${file.original} (${file.type})` });
+		}, {
+			title: `${file.original} (${file.type})`,
+			onkeydown: event => { // on to the next name
+				if (event.key !== 'Enter') return;
+				event.preventDefault();
+				event.target.closest('.file').nextElementSibling?.querySelector('input.form-control').select();
+			},
+		});
+		const about = element('small', 'text-body-secondary', { textContent: [file.original, file.clue].filter(Boolean).join(', ') });
 		const remove = button('×', 'remove', () => removeFile(file), { ariaLabel: `Remove ${file.name}` });
-		return element('div', 'file', {}, use, color, label, remove);
+		return element('div', 'file', {}, use, color, label, remove, about);
 	}));
 }
 
+// The same plot for one file after another
+function drawSteps() {
+	const type = usedFiles()[0]?.type ?? files[0]?.type;
+	const several = files.filter(f => f.type === type).length > 1;
+	for (const [id, step, which] of [['previous-file', -1, 'Previous'], ['next-file', 1, 'Next']]) {
+		const next = neighbor(files, step);
+		const at = $(`#${id}`);
+		at.hidden = !several;
+		at.disabled = !next;
+		at.title = next ? `${usedFiles().length === 1 ? which : 'Show only'}: ${next.label} (${step < 0 ? '←' : '→'} key)` : '';
+	}
+}
+
+function stepFile(step) {
+	const next = neighbor(files, step);
+	if (!next) return;
+	remember();
+	files.forEach(f => (f.use = f === next));
+	lastClicked = next;
+	message('');
+	filesChanged();
+}
+$('#previous-file').onclick = () => stepFile(-1);
+$('#next-file').onclick = () => stepFile(1);
+document.addEventListener('keydown', event => {
+	const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+	if (!step || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+	if (event.target.closest?.('input, select, textarea, dialog, pre')) return; // the arrows mean something else there
+	event.preventDefault();
+	stepFile(step);
+});
+
 // --------------------------------------------------------------- controls
 
-function usePlot({ x, flip = false, left, right = [], log = [], min = {}, kipp = false }) {
-	plot.x = { column: x, flip, log: log.includes('x') || logByDefault([x]), min: min.x ?? null };
-	plot.left = { series: left.map(column => ({ column })), log: log.includes('left') || logByDefault(left), min: min.left ?? null };
-	plot.right = { series: right.map(column => ({ column })), log: log.includes('right') || logByDefault(right), min: min.right ?? null };
+function usePlot({ x, flip = false, left, right = [], log = [], min = {}, max = {}, kipp = false }) {
+	plot.x = { column: x, flip, log: log.includes('x') || logByDefault([x]), min: min.x ?? null, max: max.x ?? null };
+	plot.left = { series: left.map(column => ({ column })), log: log.includes('left') || logByDefault(left), min: min.left ?? null, max: max.left ?? null };
+	plot.right = { series: right.map(column => ({ column })), log: log.includes('right') || logByDefault(right), min: min.right ?? null, max: max.right ?? null };
 	plot.kipp = { mixing: kipp, burning: kipp };
 	plot.echelle = { delta_nu: null };
 }
@@ -339,6 +476,7 @@ function missingTip(quick, type) {
 const plotColumns = () => [plot.x.column, ...plot.left.series.map(s => s.column), ...plot.right.series.map(s => s.column)];
 
 async function useQuickPlot(quick) {
+	const start = position;
 	usePlot(quick); // right away; Python may take a moment to measure the data
 	drawControls();
 	update();
@@ -352,6 +490,7 @@ async function useQuickPlot(quick) {
 	const [[x], left, rightColumns] = unlogAxes([[quick.x], quick.left, right], unlogged, ranges);
 	const better = { ...quick, x, left, right: rightColumns };
 	if (JSON.stringify([better.x, ...better.left, ...better.right]) === shown) return;
+	amend = position > start; // one step to undo, not two
 	usePlot(better);
 	drawControls();
 	update();
@@ -434,8 +573,6 @@ function axisControls(side) {
 		set.append(picker(axis.column, `${title} column`, column => {
 			// Hot stars go on the left
 			plot.x = { column, flip: /^(log_)?Teff$/.test(column), log: logByDefault([column]) };
-			clearLimits(plot.left);
-			clearLimits(plot.right);
 			drawControls();
 			update();
 		}));
@@ -1279,6 +1416,7 @@ function echelleControls() {
 
 const past = [];
 let position = -1;
+let amend = false; // whether the next state replaces the latest one
 
 function snapshot() {
 	return JSON.stringify({ plot, files: files.map(({ name, label, color, use }) => ({ name, label, color, use })) },
@@ -1287,7 +1425,10 @@ function snapshot() {
 
 function remember() {
 	const now = snapshot();
+	const replace = amend;
+	amend = false;
 	if (now === past[position]) return;
+	if (replace) position--;
 	past.splice(position + 1, Infinity, now);
 	position = past.length - 1;
 	showHistory();
@@ -1301,7 +1442,9 @@ function showHistory() {
 function travel(step) {
 	clearTimeout(timer);
 	if (step < 0) remember(); // include a change that has not been drawn yet
-	if (!past[position + step]) return;
+	hideToast();
+	amend = false;
+	if (!step || !past[position + step]) return;
 	position += step;
 	const saved = JSON.parse(past[position]);
 	plot = saved.plot;
@@ -1311,6 +1454,7 @@ function travel(step) {
 	showHistory();
 	saveVariables();
 	saveStyle();
+	plottedBefore = []; // nothing to explain
 	filesChanged();
 	checkVariables();
 }
