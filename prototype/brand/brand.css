@@ -1,0 +1,80 @@
+/* Bill Wolf's brand, as Bootstrap settings: the one place colors and type are set.
+   Values come from the brand's tokens.json; see its README for how to use them. */
+
+@font-face { font-family: "Source Sans 3"; src: url("SourceSans3-Variable.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: "Source Serif 4"; src: url("SourceSerif4-Variable.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: "Source Code Pro"; src: url("SourceCodePro-Variable.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
+
+:root {
+	--amber: #e8a33d; --amber-300: #f2c77e; --midnight: #16243f; --paper: #faf7f1;
+	--midnight-300: #a9b2c1; --midnight-500: #56657f; --midnight-700: #2e3f5e;
+	--serif: "Source Serif 4", "Source Serif Pro", Georgia, serif;
+	--bs-font-sans-serif: "Source Sans 3", "Source Sans Pro", system-ui, sans-serif;
+	--bs-font-monospace: "Source Code Pro", ui-monospace, Menlo, monospace;
+	--bs-border-radius: 3px; --bs-border-radius-sm: 3px; --bs-border-radius-lg: 6px;
+}
+
+:root, [data-bs-theme=light] {
+	--card: #faf7f1; --surface: #fffdf9; --neutral-subtle: #e6e9ef; --ink-tile: #16243f;
+	--secondary: #16243f; --on-secondary: #faf7f1; --focus: #2a62a3;
+	--accent-text: #94560a; --accent-subtle: #fbefd9;
+	--info: #2a62a3; --info-subtle: #e3ecf7;
+	--success: #0e6f72; --success-subtle: #e1f0f0;
+	--warning: #a04a08; --warning-subtle: #fbe9d7;
+	--danger: #b3261e; --danger-subtle: #f9e3e1;
+	--border-strong: #7d8697;
+	--bs-body-bg: #faf7f1; --bs-body-color: #16243f; --bs-emphasis-color: #16243f;
+	--bs-secondary-color: #5b6577; --bs-tertiary-bg: #f2eee6; --bs-border-color: #e4ded3;
+	--bs-box-shadow: 0 1px 2px rgb(22 36 63 / .08), 0 4px 12px rgb(22 36 63 / .06);
+	--checked: #16243f;
+}
+[data-bs-theme=dark] {
+	--card: #1e2e4d; --surface: #1e2e4d; --neutral-subtle: #2e3f5e; --ink-tile: #111c33;
+	--secondary: #ece7dd; --on-secondary: #16243f; --focus: #7bbbe8;
+	--accent-text: #f2c77e; --accent-subtle: #3d3030;
+	--info: #7bbbe8; --info-subtle: #1d3556;
+	--success: #4cc3a0; --success-subtle: #173b3f;
+	--warning: #f29a55; --warning-subtle: #3d3030;
+	--danger: #f2837a; --danger-subtle: #402b3a;
+	--border-strong: #7886a0;
+	--bs-body-bg: #16243f; --bs-body-color: #ece7dd; --bs-emphasis-color: #ece7dd;
+	--bs-secondary-color: #a9b2c1; --bs-tertiary-bg: #111c33; --bs-border-color: #2e3f5e;
+	--bs-box-shadow: 0 1px 2px rgb(0 0 0 / .4);
+	--checked: #e8a33d;
+}
+
+h1, h2, h3, .h6 { font-family: var(--serif); font-weight: 600; }
+a, .btn-link { color: var(--accent-text); }
+a:hover { color: var(--bs-body-color); }
+
+.btn { --bs-btn-border-radius: 3px; }
+.btn-sm { --bs-btn-border-radius: 3px; }
+.btn-primary {
+	--bs-btn-color: var(--midnight); --bs-btn-bg: var(--amber); --bs-btn-border-color: var(--amber); --bs-btn-font-weight: 600;
+	--bs-btn-hover-color: var(--midnight); --bs-btn-hover-bg: var(--amber-300); --bs-btn-hover-border-color: var(--amber-300);
+	--bs-btn-active-color: var(--midnight); --bs-btn-active-bg: var(--amber-300); --bs-btn-active-border-color: var(--amber-300);
+	--bs-btn-disabled-color: var(--midnight); --bs-btn-disabled-bg: var(--amber); --bs-btn-disabled-border-color: var(--amber);
+}
+.btn-outline-secondary, .btn-outline-primary {
+	--bs-btn-color: var(--bs-body-color); --bs-btn-border-color: var(--border-strong);
+	--bs-btn-hover-color: var(--bs-body-color); --bs-btn-hover-bg: var(--neutral-subtle); --bs-btn-hover-border-color: var(--border-strong);
+	--bs-btn-active-color: var(--on-secondary); --bs-btn-active-bg: var(--secondary); --bs-btn-active-border-color: var(--secondary);
+	--bs-btn-disabled-color: var(--bs-secondary-color); --bs-btn-disabled-border-color: var(--bs-border-color);
+}
+.btn-link { --bs-btn-color: var(--accent-text); --bs-btn-hover-color: var(--bs-body-color); --bs-btn-active-color: var(--bs-body-color); }
+
+.form-control, .form-select { background-color: var(--surface); border-color: var(--border-strong); }
+.form-control:focus, .form-select:focus { background-color: var(--surface); border-color: var(--focus); }
+.form-check-input { background-color: var(--surface); border-color: var(--border-strong); }
+.form-check-input:checked { background-color: var(--checked); border-color: var(--checked); }
+[data-bs-theme=dark] .form-check-input:checked[type=checkbox] { --bs-form-check-bg-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath fill='none' stroke='%2316243f' stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='m6 10 3 3 6-6'/%3e%3c/svg%3e"); }
+
+.alert-warning { --bs-alert-color: var(--warning); --bs-alert-bg: var(--warning-subtle); --bs-alert-border-color: var(--warning); }
+.alert-danger { --bs-alert-color: var(--danger); --bs-alert-bg: var(--danger-subtle); --bs-alert-border-color: var(--danger); }
+
+/* One focus ring everywhere */
+:focus-visible, .btn:focus-visible, .form-control:focus-visible, .form-select:focus-visible, .form-check-input:focus-visible {
+	outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: none;
+}
+.form-control:focus, .form-select:focus, .form-check-input:focus { box-shadow: none; }
+header :focus-visible, #landing :focus-visible { outline-color: #7bbbe8 !important; }
