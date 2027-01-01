@@ -20,6 +20,7 @@ A plot description ("spec") looks like this; anything marked * is optional:
       "trho"*: {"lines": ["burning", "degeneracy", "radiation", "gamma1"],
                 "burning": "eps_nuc" or ["pp", "cno", "tri_alpha"], "mixing": true},
       "hr"*: {"lines": ["radius"]},
+      "kipp"*: {"mixing": true, "burning": true},
       "legend"*: {"show": true, "loc": "best"}
     }
 
@@ -40,6 +41,7 @@ becomes a small function in the script, such as `def xm(history): ...`.
 import ast
 import keyword
 import re
+import unicodedata
 
 LINESTYLES = ["-", "--", ":", "-."]
 
@@ -679,6 +681,70 @@ def reference_lines(spec):
     return hr_reference_lines(spec) if hr_axes(spec) else trho_reference_lines(spec)
 
 
+# --------------------------------------------------------- Kippenhahn diagrams
+#
+# Masses against age or model number can show where one history's star mixes and
+# burns. mkipp2 finds the regions (and draws them, if burning is shown).
+
+KIPP_X = {"star_age", "model_number"}
+
+# MESA's mixing types, with mkipp2's colors and hatching for them
+KIPP_MIXING = [
+    (1, "Convection", "chartreuse", "//"),
+    (2, "Overshooting", "purple", "x"),
+    (3, "Semiconvection", "hotpink", r"\\"),
+    (4, "Thermohaline", "gold", "||"),
+]
+BURNING_LABEL = (r"$\mathrm{sgn}(\epsilon_\mathrm{net})\,\log_{10}\max(1, |\epsilon_\mathrm{net}|)$"
+                 r"  [erg g$^{-1}$ s$^{-1}$]")
+
+
+def kipp_regions(spec):
+    """Which of "mixing" and "burning" to shade: none unless one history's masses are plotted over time."""
+    left = [s["column"] for s in spec["left"]["series"]]
+    suits = (len(spec["files"]) == 1 and spec["files"][0].get("type") == "history" and spec["x"]["column"] in KIPP_X
+             and left and all(c == "star_mass" or c.endswith("core_mass") for c in left))
+    return {k for k in ("mixing", "burning") if suits and (spec.get("kipp") or {}).get(k)}
+
+
+def kipp_decorations(spec, twin):
+    """Mixing and burning regions behind the curves: (lines, needs)."""
+    regions = kipp_regions(spec)
+    if not regions:
+        return [], set()
+    years = 'time_units="yr", ' if spec["x"]["column"] == "star_age" else ""  # not mkipp2's usual Myr
+    shown = " and ".join(name for name in ("mixing", "burning") if name in regions)
+    lines = [
+        "",
+        f"# Where the star is {shown}, from the regions in the history file",
+        "for line in ax.get_lines():",
+        "    line.set_zorder(3)  # keep the curves above the regions",
+        f"kipp = mkipp2.KippenhahnDiagram(history_paths=[LOGS / {py_str(spec['files'][0]['name'])}],",
+        f"                                xaxis={py_str(spec['x']['column'])}, {years}load_profiles=False)",
+    ]
+    if "burning" in regions:
+        hide = "" if "mixing" in regions else (
+            "\n                                 show_conv=False, show_over=False, show_semi=False, show_therm=False,")
+        lines += [
+            f"regions = kipp.plot_burning_regions(axis=ax, core_masses=[], show_mixing_legend=False,{hide}",
+            "                                 decorate_plot=False, save_file=False)",
+            f"fig.colorbar(regions.contour_plot, ax={'[ax, ax2]' if twin else 'ax'},",
+            f"             label={py_str(BURNING_LABEL)})",
+        ]
+        return lines, {"mkipp2"}
+    lines += [
+        "for code, name, color, hatch in [",
+        *(f"    ({a}, {py_str(b)}, {py_str(c)}, {py_str(d)})," for a, b, c, d in KIPP_MIXING),
+        "]:",
+        "    zones = [zone for zone, kind in zip(kipp.mixing_zones.zones, kipp.mixing_zones.mix_types) if kind == code]",
+        "    if zones:",
+        '        ax.add_patch(PathPatch(Outline.make_compound_path(*zones), facecolor="none", edgecolor=color,',
+        "                               hatch=hatch, alpha=0.8, label=name))",
+        "ax.margins(0)",
+    ]
+    return lines, {"mkipp2", "PathPatch"}
+
+
 # ------------------------------------------------------------------- style
 
 # Settings a style may not change here, and why
@@ -774,7 +840,7 @@ def style_lines(spec):
 
 # LaTeX-style commands people type in labels, and their Unicode look-alikes
 SYMBOLS = {
-    "odot": "☉", "sun": "☉", "nabla": "∇", "partial": "∂", "infty": "∞", "pm": "±",
+    "odot": "☉", "sun": "☉", "nabla": "∇", "partial": "∂", "infty": "∞", "int": "∫", "pm": "±",
     "times": "×", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
     "epsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "kappa": "κ",
     "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ",
@@ -790,6 +856,16 @@ WORD = r"(?:(?![⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉])[^\W\d_]|[0-9])+"
 # Unicode the metadata uses, as math commands: every font set can draw those
 COMMANDS = {char: name for name, char in SYMBOLS.items() if name != "sun"}
 RAISED = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+LOWERED = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+
+
+def dotted(letter):
+    """One character for a letter with a dot: Ṁ for M, or a private stand-in for the few Unicode lacks (J, L)."""
+    both = unicodedata.normalize("NFC", letter + "\u0307")
+    return both if len(both) == 1 else chr(0xE000 + ord(letter))
+
+
+DOTTED = {dotted(c): c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"}
 
 
 def to_mathtext(text):
@@ -798,13 +874,16 @@ def to_mathtext(text):
     Accepts `M_{☉}`, `M_\\odot`, `L_He`, `10^33` and `^{1}H`. As in the main
     app, a bare _ or ^ takes the whole following word or number (what the
     metadata's `L_He` and `T_surf` mean), and a chain like `T_eff_polar` is one
-    subscript. Symbols (ρ, ∇) and superscripts (cm³) become math too, since
-    fonts such as Computer Modern lack them. Text that already contains `$` is
+    subscript. Symbols (ρ, ∇, Ṁ), superscripts (cm³) and subscripts (γ₁) become
+    math too, since fonts such as Times and Computer Modern lack them. Text that already contains `$` is
     left for matplotlib as is.
     """
     if "$" in text:
         return text
+    text = re.sub(r"\\dot\s*(?:\{([A-Za-z])\}|([A-Za-z]))", lambda m: dotted(m[1] or m[2]), text)
+    text = re.sub("([A-Za-z])\u0307", lambda m: dotted(m[1]), text)
     text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+", lambda m: f"^{{{m[0].translate(RAISED)}}}", text)
+    text = re.sub(r"[₀₁₂₃₄₅₆₇₈₉]+", lambda m: f"_{{{m[0].translate(LOWERED)}}}", text)
     # \0 ends a command that came from a symbol: a space if a letter follows, else nothing
     text = "".join(f"\\{COMMANDS[c]}\0" if c in COMMANDS else c for c in text)
     bare = rf"([_^])(\\[A-Za-z]+|[+-]?\d+(?:\.\d+)?|{WORD}(?:_{WORD})*)"
@@ -821,6 +900,11 @@ def to_mathtext(text):
     # Commands left outside math become math of their own
     parts = text.split("$")
     parts[::2] = [re.sub(r"\\[A-Za-z]+\0?", lambda m: f"${m[0].rstrip(chr(0))}$", p) for p in parts[::2]]
+    # Ṁ has stood for \dot{M} so far, so that it counted as one letter
+    parts = "$".join(parts).split("$")
+    for i, part in enumerate(parts):
+        wrap = "" if i % 2 else "$"
+        parts[i] = "".join(rf"{wrap}\dot{{{DOTTED[c]}}}{wrap}" if c in DOTTED else c for c in part)
     # Join neighbouring math, keeping a command apart from a letter after it
     text = re.sub(r"(\\[A-Za-z]+)\$\$(?=[A-Za-z])", r"\1 ", "$".join(parts)).replace("$$", "")
     return re.sub("\0(?=[A-Za-z])", " ", text).replace("\0", "")
@@ -1026,7 +1110,8 @@ def build_script(spec, metadata=None):
     twin = bool(right.get("series"))
     many_files, many_series = len(files) > 1, len(series) > 1
     decorated = bool(trho_axes(spec)) and len(files) == 1 and any((spec.get("trho") or {}).get(k) for k in ("burning", "mixing"))
-    show_legend = legend["show"] and (many_files or many_series or decorated)
+    regions = kipp_regions(spec)
+    show_legend = legend["show"] and (many_files or many_series or decorated or "mixing" in regions)
 
     types = {f.get("type") for f in files}
     kind = types.pop() if len(types) == 1 else None
@@ -1097,6 +1182,8 @@ def build_script(spec, metadata=None):
             draw.append(plot(ax, one, options))
         if twin:
             handles = ["handles = ax.get_lines() + ax2.get_lines()"]
+            if regions:  # the regions have legend entries too, and mkipp2's own lines have none
+                handles = ["handles = ax.get_legend_handles_labels()[0] + ax2.get_legend_handles_labels()[0]"]
 
     # ---- T-rho extras
     decorations, decoration_needs = [], set()
@@ -1104,6 +1191,8 @@ def build_script(spec, metadata=None):
         decorations, decoration_needs = trho_decorations(
             spec, var, quantity(var, x["column"], variables), quantity(var, left["series"][0]["column"], variables))
     draw += decorations
+    kipp, kipp_needs = kipp_decorations(spec, twin)
+    draw += kipp
     references, reference_needs = reference_lines(spec)
 
     # ---- axes
@@ -1117,6 +1206,8 @@ def build_script(spec, metadata=None):
     key = []
     if show_legend:
         options = ["handles=handles"] if handles else []
+        if regions and legend["loc"] == "best":
+            legend["loc"] = "upper right"  # matplotlib's search for the best place is slow with so many regions
         if legend["loc"] != "best":
             options.append(f'loc={py_str(legend["loc"])}')
         key = handles + [f'{"ax2" if twin else "ax"}.legend({", ".join(options)})']
@@ -1131,8 +1222,9 @@ def build_script(spec, metadata=None):
     about = [
         '"""Made with MESA Explorer.',
         "",
-        "Set LOGS below to the folder that holds your data files. It needs two packages:",
+        f"Set LOGS below to the folder that holds your data files. It needs {'three' if kipp else 'two'} packages:",
         "    pip install mesa_reader matplotlib",
+        *(["    pip install git+https://github.com/zingale/mkipp2"] if kipp else []),
         '"""',
     ]
     # ---- variables: one small function each, plus what they need
@@ -1146,14 +1238,18 @@ def build_script(spec, metadata=None):
     if functions:
         definitions += ([""] if definitions else []) + ["# quantities built from columns"] + functions
 
-    needs |= decoration_needs | reference_needs
+    needs |= decoration_needs | reference_needs | kipp_needs
     imports = ["from pathlib import Path", "", "import matplotlib.pyplot as plt", "import mesa_reader as mr"]
     if "os" in needs:
         imports.insert(0, "import os")
+    if "mkipp2" in needs:
+        imports.append("import mkipp2")
     if "numpy" in needs:
         imports.append("import numpy as np")
     if any("Line2D" in line for line in key):
         imports.append("from matplotlib.lines import Line2D")
+    if "PathPatch" in needs:
+        imports += ["from matplotlib.patches import PathPatch", "from matplotlib.path import Path as Outline"]
     if "MaxNLocator" in needs:
         imports.append("from matplotlib.ticker import MaxNLocator")
     notes = note_lines(spec, var, group, file_labels)

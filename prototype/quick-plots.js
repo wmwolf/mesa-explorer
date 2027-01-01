@@ -7,6 +7,11 @@
 // column in the plot is shown un-logged on a log axis instead (see unlogAxes),
 // so the same list suits a main-sequence model and a giant. `log` forces log
 // axes, and `min` sets lower limits, for columns that are already linear.
+// `needs` lists columns the files themselves must have, though no axis shows
+// them, and `kipp` shades mixing and burning regions.
+
+// What mkipp2 reads from a history, besides the regions of one kind or the other
+export const KIPP_NEEDS = [['mix_type_1', 'burn_type_1'], 'star_mass', 'star_age', 'model_number', 'log_R'];
 
 export const QUICK_PLOTS = {
 	history: [
@@ -16,6 +21,10 @@ export const QUICK_PLOTS = {
 		{ name: 'Burning', x: 'model_number', left: ['log_LH', 'log_LHe', 'log_L'] },
 		{ name: 'Radius', x: 'star_age', left: ['log_R'] },
 		{ name: 'Core masses', x: 'star_age', left: ['star_mass', 'he_core_mass', 'co_core_mass'] },
+		{
+			name: 'Kippenhahn', x: 'model_number', left: ['star_mass', 'he_core_mass', 'co_core_mass'], kipp: true,
+			needs: KIPP_NEEDS,
+		},
 		{ name: 'Mass loss', x: 'star_age', left: ['star_mass'], right: ['log_abs_mdot'] },
 	],
 	profile: [
@@ -34,7 +43,8 @@ export const QUICK_PLOTS = {
 
 // Every quick plot for this file type, with the columns it can use, and
 // `missing` (what it would need) when it cannot be drawn
-export function quickPlots(type, columns) {
+// (`inFiles` is the columns really in the files, without variables and such)
+export function quickPlots(type, columns, inFiles = columns) {
 	const find = names => [names].flat().find(name => columns.has(name));
 	const findAll = list => (list ?? []).map(find).filter(Boolean);
 	return (QUICK_PLOTS[type] ?? []).map(plot => {
@@ -42,12 +52,22 @@ export function quickPlots(type, columns) {
 		const missing = [];
 		if (!ready.x) missing.push([plot.x].flat());
 		if (!ready.left.length) missing.push(plot.left.map(names => [names].flat()[0]));
+		const absent = (plot.needs ?? []).map(names => [names].flat()).filter(names => !names.some(name => inFiles.has(name)));
+		if (absent.length) return { ...ready, missing: absent, fixed: true }; // variables cannot fill in
 		return missing.length ? { ...ready, missing } : ready;
 	});
 }
 
-export function availablePlots(type, columns) {
-	return quickPlots(type, columns).filter(plot => !plot.missing);
+// Is this quick plot what the figure shows? `plain` turns L back into log_L, and
+// `regions` says whether mixing or burning regions are shown.
+export function isShown(quick, { x, left, right }, regions, plain = name => name) {
+	const same = (a, b) => a.length === b.length && a.every((name, i) => plain(name) === plain(b[i]));
+	return !quick.missing && same([quick.x], [x]) && same(quick.left, left) && same(quick.right, right)
+		&& Boolean(quick.kipp) === Boolean(regions);
+}
+
+export function availablePlots(type, columns, inFiles) {
+	return quickPlots(type, columns, inFiles).filter(plot => !plot.missing);
 }
 
 // Columns for each axis, un-logged if the data are wide enough to label a log

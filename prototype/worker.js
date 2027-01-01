@@ -23,6 +23,7 @@ import matplotlib
 matplotlib.use("agg")
 import matplotlib.pyplot as plt
 import mesa_reader
+import mkipp2
 
 # Scripts find pgstar's reference lines in MESA's data, so put a copy where MESA would be
 os.environ["MESA_DIR"] = "/mesa"
@@ -37,6 +38,20 @@ warnings.filterwarnings("ignore", message=".*non-interactive.*")
 
 # Scripts are run verbatim; remembering parsed files just makes reruns quick.
 mesa_reader.MesaData = functools.lru_cache(maxsize=None)(mesa_reader.MesaData)
+
+# Likewise for mkipp2, which traces every region when it reads a history.
+class Diagrams(dict):
+    def __call__(self, **options):
+        key = repr(sorted(options.items()))
+        if key not in self:
+            self.clear()  # one is enough for redrawing, and they are big
+            self[key] = found = Diagram(**options)
+            # mkipp2 traces the burning regions again for every figure
+            found._build_buring_zones = functools.cache(found._build_buring_zones)
+        return self[key]
+
+Diagram = mkipp2.KippenhahnDiagram
+mkipp2.KippenhahnDiagram = Diagrams()
 
 # Where a name appears in more than one table, the plotted file type wins.
 tables = {
@@ -54,7 +69,7 @@ def view(fig, spec):
     ax = fig.axes[0]
     found = {"box": [float(v) for v in ax.get_position().extents]}
     axes = {"x": ax.xaxis, "left": ax.yaxis}
-    if len(fig.axes) > 1:
+    if (spec.get("right") or {}).get("series"):  # not merely a color bar
         axes["right"] = fig.axes[1].yaxis
     for key, axis in axes.items():
         start, end = axis.get_view_interval()
@@ -228,7 +243,8 @@ async function start() {
 		fetchText('../data/profile_columns.csv'),
 		fetchText('../data/gyre_summary_columns.csv'),
 		pyodide.loadPackage(
-			['numpy', 'pandas', 'matplotlib', here('vendor/mesa_reader-0.4.1-py3-none-any.whl')],
+			['numpy', 'pandas', 'matplotlib', here('vendor/mesa_reader-0.4.1-py3-none-any.whl'),
+				here('vendor/mkipp2-0.3.post2-py3-none-any.whl')],
 			{ messageCallback: () => {} }
 		),
 	]);
@@ -253,7 +269,7 @@ function handle(pyodide, message) {
 		pyodide.FS.writeFile(path, new Uint8Array(message.buffer));
 	} else if (message.type === 'remove') {
 		pyodide.FS.unlink(path);
-		pyodide.runPython('mesa_reader.MesaData.cache_clear()');
+		pyodide.runPython('mesa_reader.MesaData.cache_clear(); mkipp2.KippenhahnDiagram.clear()');
 	} else if (message.type === 'check') {
 		const check = pyodide.globals.get('check');
 		const problems = JSON.parse(check(JSON.stringify(message.variables)));

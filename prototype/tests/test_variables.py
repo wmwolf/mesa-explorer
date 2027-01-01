@@ -179,6 +179,12 @@ class LabelTest(unittest.TestCase):
             ("g/cm³", "g/cm$^{3}$"),
             ("M_{☉}", r"$M_{\odot}$"),
             ("∇ T and ∇T", r"$\nabla$ T and $\nabla$T"),
+            ("|Ṁ|", r"|$\dot{M}$|"),
+            ("t_{Ṁ}", r"$t_{\dot{M}}$"),
+            ("\\dot{M}_Edd", r"$\dot{M}_{\mathrm{Edd}}$"),
+            ("\\dot J", r"$\dot{J}$"),
+            ("γ₁", r"$\gamma_{1}$"),
+            ("∫k_r dr", r"$\int k_{r}$ dr"),
             ("$x_1$ as typed", "$x_1$ as typed"),
         ]:
             self.assertEqual(to_mathtext(text), expected)

@@ -5,7 +5,7 @@
 import { columnPicker, description, loadDescriptions } from './columns.js';
 import { compact, interact, tidy, valueAt } from './figure.js';
 import { highlighted } from './highlight.js';
-import { availablePlots, quickPlots, unlogAxes } from './quick-plots.js';
+import { KIPP_NEEDS, availablePlots, isShown, quickPlots, unlogAxes } from './quick-plots.js';
 import { availability, renameIn } from './variables.js';
 
 const $ = selector => document.querySelector(selector);
@@ -28,6 +28,7 @@ let plot = {
 	figure: { width: 6.4, height: 4.8, title: '', font: 10, legend: 'best' },
 	trho: { burning: true, degeneracy: true, radiation: true, gamma1: true, bands: true, mixing: true }, // see "T-rho"
 	hr: { radius: true }, // see "HR diagram"
+	kipp: { mixing: false, burning: false }, // see "Kippenhahn"
 	style: loadStyle(), // see "style" below
 };
 let columns = new Set(); // columns that every selected file has
@@ -117,11 +118,23 @@ function showPanel(panel, anchor) {
 	const top = Math.min(box.bottom + 4, innerHeight - panel.offsetHeight - 8);
 	Object.assign(panel.style, { left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` });
 }
-for (const name of ['files', 'download']) {
+for (const name of ['files', 'download', 'theme', 'help']) {
 	$(`#${name}-panel`).addEventListener('toggle', event => {
 		if (event.newState === 'open') showPanel(event.target, $(`#${name}-button`));
 	});
 }
+
+// index.html applies the theme before the page is drawn; this changes the choice
+const THEME_KEY = 'mesa-explorer-theme';
+function stored(key) {
+	try { return localStorage.getItem(key); } catch { return null; }
+}
+$('#theme-panel').append(segmented('Theme', [
+	['light', 'Light'], ['dark', 'Dark'], ['system', 'System', 'Follow this computer’s setting'],
+], stored(THEME_KEY) ?? 'system', choice => {
+	try { localStorage.setItem(THEME_KEY, choice); } catch { /* it lasts until the page closes */ }
+	document.documentElement.dataset.bsTheme = choice === 'system' ? (dark.matches ? 'dark' : 'light') : choice;
+}));
 
 // ------------------------------------------------------------------ files
 
@@ -205,7 +218,7 @@ function filesChanged() {
 
 	// Start from a sensible plot if nothing currently chosen applies
 	if (used.length && !(has(plot.x.column) && plotted(plot.left).length)) {
-		const [first] = availablePlots(used[0].type, plottable());
+		const [first] = availablePlots(used[0].type, plottable(), columns);
 		const [x, y] = columns;
 		if (first) useQuickPlot(first);
 		else usePlot({ x, left: y ? [y] : [] });
@@ -281,10 +294,11 @@ function drawFiles() {
 
 // --------------------------------------------------------------- controls
 
-function usePlot({ x, flip = false, left, right = [], log = [], min = {} }) {
+function usePlot({ x, flip = false, left, right = [], log = [], min = {}, kipp = false }) {
 	plot.x = { column: x, flip, log: log.includes('x') || logByDefault([x]), min: min.x ?? null };
 	plot.left = { series: left.map(column => ({ column })), log: log.includes('left') || logByDefault(left), min: min.left ?? null };
 	plot.right = { series: right.map(column => ({ column })), log: log.includes('right') || logByDefault(right), min: min.right ?? null };
+	plot.kipp = { mixing: kipp, burning: kipp };
 }
 
 // Columns, un-logged columns and usable variables: anything a quick plot can use
@@ -293,6 +307,11 @@ const plottable = () => new Set([...known(), ...plot.variables.filter(v => usabl
 function missingTip(quick, type) {
 	const list = names => (names.length === 1 ? names[0] : `one of ${names.slice(0, -1).join(', ')} or ${names.at(-1)}`);
 	const needs = quick.missing.map(list).join(', and ');
+	if (quick.fixed) {
+		return `${quick.name} needs ${needs}, which ${usedFiles().length > 1 ? 'these files lack' : 'this file lacks'}. `
+			+ `Add what is missing to ${type}_columns.list and rerun MESA. Lines such as "mixing_regions 40" and `
+			+ '"burning_regions 40" supply the mix_type and burn_type columns.';
+	}
 	const several = quick.missing.length > 1 || quick.missing[0].length > 1;
 	return `${quick.name} needs ${needs}, which ${usedFiles().length > 1 ? 'these files lack' : 'this file lacks'}. `
 		+ `Add ${several ? 'them' : 'it'} to ${type}_columns.list and rerun MESA, or build ${several ? 'one' : 'it'} `
@@ -325,7 +344,7 @@ async function useQuickPlot(quick) {
 function drawControls() {
 	const focused = document.activeElement?.closest?.('#controls') && document.activeElement.ariaLabel;
 	drawQuick();
-	$('#controls').replaceChildren(axisControls('x'), axisControls('left'), axisControls('right'), ...trhoControls(), ...hrControls(), variableControls(), ...noteControls(), figureControls(), styleControls());
+	$('#controls').replaceChildren(axisControls('x'), axisControls('left'), axisControls('right'), ...trhoControls(), ...hrControls(), ...kippControls(), variableControls(), ...noteControls(), figureControls(), styleControls());
 
 	// Redrawing replaces the focused control, so put keyboard users back on it
 	const again = focused && [...$('#controls').querySelectorAll('[aria-label]')].find(n => n.ariaLabel === focused);
@@ -337,13 +356,24 @@ function drawControls() {
 
 function drawQuick() {
 	const type = usedFiles()[0]?.type;
-	$('#quick').replaceChildren(...quickPlots(type, plottable()).map(quick => {
+	$('#quick').replaceChildren(...quickPlots(type, plottable(), columns).map(quick => {
 		if (!quick.missing) return button(quick.name, 'btn btn-sm btn-outline-secondary', () => useQuickPlot(quick));
 		// Offered anyway, so people learn what their output lacks and how to fill the gap
 		const tip = missingTip(quick, type);
 		return button(quick.name, 'btn btn-sm btn-outline-secondary unavailable', () => message(tip),
 			{ title: tip, ariaDisabled: 'true' });
 	}));
+	markQuick();
+}
+
+// Fill in the button of the quick plot on screen, if it is one
+function markQuick() {
+	const names = axis => axis.series.map(s => s.column);
+	const shown = { x: plot.x.column, left: names(plot.left), right: names(plot.right) };
+	const regions = Object.values(kippSpec() ?? {}).some(Boolean);
+	const current = quickPlots(usedFiles()[0]?.type, plottable(), columns)
+		.find(quick => isShown(quick, shown, regions, name => linear.get(name) ?? name));
+	for (const b of $('#quick').children) b.ariaPressed = b.textContent === current?.name ? 'true' : null;
 }
 
 function picker(value, label, pick) {
@@ -367,7 +397,7 @@ function clearLimits(axis) {
 }
 
 // Each group of controls is a card headed by a mathematical glyph
-const GLYPHS = { x: 'x', left: 'y', right: 'y′', trho: 'ρ', hr: 'R', variables: 'ƒ', notes: '¶', figure: '□', style: '◐' };
+const GLYPHS = { x: 'x', left: 'y', right: 'y′', trho: 'ρ', hr: 'R', kipp: 'M', variables: 'ƒ', notes: '¶', figure: '□', style: '◐' };
 const SECTION_IDS = { x: 'axis-x', left: 'axis-left', right: 'axis-right', figure: 'figure-settings' };
 
 function section(key, title, ...extras) {
@@ -493,11 +523,12 @@ function foldout(key, title, ...content) {
 }
 
 // matplotlib math as plain text, for hints: $\log_{10}$(ρ / g/cm$^{3}$) -> log₁₀(ρ / g/cm³)
-const MATH_SYMBOLS = { odot: '☉', rho: 'ρ', nabla: '∇', chi: 'χ', Gamma: 'Γ', Omega: 'Ω', nu: 'ν', Delta: 'Δ', delta: 'δ', epsilon: 'ε', eta: 'η', kappa: 'κ', lambda: 'λ', mu: 'μ', sigma: 'σ', tau: 'τ', omega: 'ω', alpha: 'α', beta: 'β', gamma: 'γ', theta: 'θ', phi: 'φ', psi: 'ψ', pi: 'π', xi: 'ξ', zeta: 'ζ', infty: '∞', pm: '±', times: '×', partial: '∂', log: 'log' };
+const MATH_SYMBOLS = { odot: '☉', rho: 'ρ', nabla: '∇', chi: 'χ', Gamma: 'Γ', Omega: 'Ω', nu: 'ν', Delta: 'Δ', delta: 'δ', epsilon: 'ε', eta: 'η', kappa: 'κ', lambda: 'λ', mu: 'μ', sigma: 'σ', tau: 'τ', omega: 'ω', alpha: 'α', beta: 'β', gamma: 'γ', theta: 'θ', phi: 'φ', psi: 'ψ', pi: 'π', xi: 'ξ', zeta: 'ζ', infty: '∞', int: '∫', pm: '±', times: '×', partial: '∂', log: 'log' };
 const SCRIPT = (text, digits) => [...text].map(c => digits['0123456789+-'.indexOf(c)] ?? c).join('');
 function plainMath(text) {
 	if (!text?.includes('$')) return text;
 	return text.replace(/\$([^$]*)\$/g, (_, math) => math
+		.replace(/\\dot\{(\w)\}/g, (m, c) => `${c}\u0307`.normalize('NFC'))
 		.replace(/\\mathrm\{([^}]*)\}/g, '$1').replace(/\\ /g, ' ')
 		.replace(/\\([A-Za-z]+)/g, (m, name) => MATH_SYMBOLS[name] ?? m)
 		.replace(/\^\{([^}]*)\}/g, (m, t) => (/^[\d+-]+$/.test(t) ? SCRIPT(t, '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻') : `^${t}`))
@@ -518,6 +549,10 @@ function showHints() {
 }
 
 // How a series will look, including anything chosen automatically
+// Oscillation modes are separate things, so GYRE's are drawn as points. With
+// several files and several columns, only line styles tell the columns apart.
+const unconnected = () => (usedFiles()[0]?.type === 'gyre' && !(usedFiles().length > 1 && allSeries().length > 1) ? 'points' : undefined);
+
 function appearance(series) {
 	const at = allSeries().indexOf(series);
 	const index = at < 0 ? allSeries().length : at;
@@ -525,7 +560,7 @@ function appearance(series) {
 	return {
 		many,
 		color: many ? '#666666' : colorHex(series.color ?? (index === 0 && trhoSpec()?.mixing ? '#2e8b57' : `C${index}`)),
-		style: series.style ?? (many ? LINESTYLES[index % 4] : '-'),
+		style: series.style ?? unconnected() ?? (many ? LINESTYLES[index % 4] : '-'),
 		width: series.width ?? 1.5,
 	};
 }
@@ -936,6 +971,7 @@ async function loadStyleInfo() {
 async function readStyle(file) {
 	const { rc, dropped, error } = await ask({ type: 'read-style', text: await file.text() });
 	if (error) return message(`${file.name} could not be read: ${error}`);
+	if (!Object.keys(rc).length) return message(`${file.name} has no matplotlib settings that can be used here, so the style is unchanged.`);
 	plot.style.file = { name: file.name, rc };
 	plot.style.base = UPLOADED;
 	styleDropped = dropped.map(([key, why]) => [key, why, file.name]);
@@ -1141,6 +1177,44 @@ function hrControls() {
 	return [set];
 }
 
+// ------------------------------------------------------------- Kippenhahn
+//
+// Masses against age or model number can show where one history's star mixes
+// and burns, using mkipp2. Must match mesa_script.py.
+
+const isKipp = () => ['star_age', 'model_number'].includes(plot.x.column) && plotted(plot.left).length > 0
+	&& plotted(plot.left).every(s => /^star_mass$|core_mass$/.test(s.column)) && usedFiles()[0]?.type === 'history';
+
+// Why regions of one kind cannot be shown, if they cannot
+function kippProblem(kind) {
+	if (usedFiles().length !== 1) return 'For a single history file.';
+	const [, ...others] = KIPP_NEEDS;
+	const lacking = others.filter(name => !columns.has(name));
+	if (lacking.length) return `Needs ${lacking.join(', ')} in history_columns.list.`;
+	return columns.has(`${kind === 'mixing' ? 'mix' : 'burn'}_type_1`) ? '' : `Needs a line such as "${kind}_regions 40" in history_columns.list.`;
+}
+
+const kippSpec = () => (isKipp() ? Object.fromEntries(['mixing', 'burning'].map(kind => [kind, plot.kipp[kind] && !kippProblem(kind)])) : null);
+
+function kippControls() {
+	if (!isKipp()) return [];
+	const toggle = (kind, text, tip) => {
+		const problem = kippProblem(kind);
+		const box = checkbox(text, plot.kipp[kind] && !problem, on => { plot.kipp[kind] = on; update(); });
+		box.querySelector('input').disabled = Boolean(problem);
+		box.title = problem || tip;
+		box.classList.toggle('text-body-secondary', Boolean(problem));
+		return box;
+	};
+	const set = section('kipp', 'Kippenhahn extras');
+	set.append(
+		element('div', 'form-text mt-0 mb-1', { textContent: 'Regions of the star (drawn with mkipp2)' }),
+		element('div', 'reference-checks', {},
+			toggle('mixing', 'Mixing regions', 'Hatching where the star convects, overshoots and so on'),
+			toggle('burning', 'Burning regions', 'Color by net energy generation: red for heating, blue for neutrino cooling')));
+	return [set];
+}
+
 // ---------------------------------------------------------- undo and redo
 
 const past = [];
@@ -1226,7 +1300,7 @@ function failed(reason) {
 
 function describePlot() {
 	const { figure, notes } = plot;
-	const side = axis => ({ ...axis, series: plotted(axis) });
+	const side = axis => ({ ...axis, series: plotted(axis).map(s => ({ ...s, style: s.style ?? unconnected() })) });
 	return {
 		files: usedFiles().map(({ name, original, type, label, color }) => ({ name, original, type, label, color })),
 		x: { ...plot.x, column: has(plot.x.column) ? plot.x.column : '' },
@@ -1235,6 +1309,7 @@ function describePlot() {
 		notes,
 		trho: trhoSpec(),
 		hr: hrSpec(),
+		kipp: kippSpec(),
 		variables: plot.variables
 			.filter(v => usable.get(v.name)?.ok)
 			.map(({ name, applied, label, units }) => ({ name, expression: applied, label, units })),
@@ -1248,6 +1323,7 @@ function describePlot() {
 let timer, drawing = false, stale = false, drawnWidth = 0;
 function update() {
 	closePoint();
+	markQuick();
 	clearTimeout(timer);
 	timer = setTimeout(redraw, 120);
 }
@@ -1267,7 +1343,10 @@ async function redraw() {
 	if (starting && $('#hint')) $('#hint').textContent = starting;
 	drawnWidth = $('#figure').clientWidth;
 	const dpi = Math.min(220, Math.max(72, Math.round((drawnWidth * devicePixelRatio) / spec.figure.width)));
+	const slow = setTimeout(() => $('#figure').classList.add('drawing'), 400); // most plots are quicker
 	const result = await ask({ type: 'render', spec, dpi });
+	clearTimeout(slow);
+	$('#figure').classList.remove('drawing');
 	drawing = false;
 	if (stale) { stale = false; redraw(); }
 	show(result);
@@ -1436,7 +1515,7 @@ for (const item of document.querySelectorAll('[data-format]')) {
 		$('#download-panel').hidePopover();
 		const { format } = item.dataset;
 		try {
-			save(await exported(format, 300), format === 'pdf' ? 'application/pdf' : 'image/png', format);
+			save(await exported(format, 300), { png: 'image/png', pdf: 'application/pdf', svg: 'image/svg+xml' }[format], format);
 		} catch (error) {
 			message(error.message);
 		}
@@ -1464,8 +1543,16 @@ const saveScript = () => { $('#download-panel').hidePopover(); save(script, 'tex
 $('#save-script').onclick = $('#save-script-2').onclick = saveScript;
 $('#save-style').onclick = saveStyleFile;
 $('#code-button').onclick = () => $('#code').showModal();
-$('#close-code').onclick = () => $('#code').close();
-$('#code').onclick = event => { if (event.target === $('#code')) $('#code').close(); };
+$('#about-button').onclick = () => { $('#help-panel').hidePopover(); $('#about').showModal(); };
+for (const name of ['code', 'about']) {
+	const dialog = $(`#${name}`);
+	$(`#close-${name}`).onclick = () => dialog.close();
+	dialog.onclick = event => { if (event.target === dialog) dialog.close(); }; // a click outside it
+}
+$('#copy-citation').onclick = async () => {
+	await navigator.clipboard.writeText($('#citation').textContent);
+	briefly($('#copy-citation'), 'Copied');
+};
 $('#copy-script').onclick = async () => {
 	await navigator.clipboard.writeText(script);
 	briefly($('#copy-script'), 'Copied');

@@ -1,7 +1,7 @@
 // Run with: node --test prototype/tests/*.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { unlogAxes } from '../quick-plots.js';
+import { KIPP_NEEDS, isShown, quickPlots, unlogAxes } from '../quick-plots.js';
 
 const unlogged = new Map([['log_Teff', 'Teff'], ['log_L', 'L'], ['log_LH', 'LH'], ['log_R', 'R']]);
 const HR = [['log_Teff'], ['log_L'], []];
@@ -30,4 +30,24 @@ test('linear columns are left alone', () => {
 
 test('columns sharing an axis are measured together', () => {
 	assert.deepEqual(unlogAxes([['model_number'], ['log_L', 'log_LH'], []], unlogged, { log_L: [0, 0.5], log_LH: [0.9, 1.2] }), [['model_number'], ['L', 'LH'], []]);
+});
+
+test('a Kippenhahn diagram needs its regions to be in the file itself', () => {
+	const others = KIPP_NEEDS.slice(1);
+	const kipp = (columns, inFiles) => quickPlots('history', new Set(columns), new Set(inFiles)).find(plot => plot.kipp);
+	assert.equal(kipp([...others, 'mix_type_1'], [...others, 'mix_type_1']).missing, undefined);
+	assert.equal(kipp([...others, 'burn_type_1'], [...others, 'burn_type_1']).missing, undefined);
+	assert.deepEqual(kipp([...others, 'mix_type_1'], others).missing, [['mix_type_1', 'burn_type_1']]); // a variable is no help
+});
+
+test('the quick plot on screen is recognized, un-logged or not', () => {
+	const plain = name => (name === 'L' ? 'log_L' : name === 'Teff' ? 'log_Teff' : name);
+	const hr = { x: 'log_Teff', left: ['log_L'], right: [] };
+	assert.ok(isShown(hr, { x: 'Teff', left: ['L'], right: [] }, false, plain));
+	assert.ok(!isShown(hr, { x: 'Teff', left: ['L', 'star_mass'], right: [] }, false, plain));
+	assert.ok(!isShown({ ...hr, missing: [['log_L']] }, { x: 'Teff', left: ['L'], right: [] }, false, plain));
+	// core masses become a Kippenhahn diagram once regions are shown
+	const masses = { x: 'model_number', left: ['star_mass'], right: [] };
+	assert.ok(isShown({ ...masses, kipp: true }, masses, true) && !isShown({ ...masses, kipp: true }, masses, false));
+	assert.ok(!isShown(masses, masses, true));
 });

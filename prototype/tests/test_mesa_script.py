@@ -221,6 +221,8 @@ plt.show()
                     for key in ("series_name", "axis_name", "units"):
                         text = to_mathtext(row[key])
                         self.assertNotRegex(text, r"[_^]\{[^}]*$")
+                        # Outside math, only characters that every text font has
+                        self.assertTrue(all(ord(c) < 256 for c in "".join(text.split("$")[::2])), text)
                         if "$" in text:
                             parser.parse(text)
 

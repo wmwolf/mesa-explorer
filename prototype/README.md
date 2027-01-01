@@ -8,7 +8,7 @@ Behind the scenes the page writes a Python script, and the figure you see is
 drawn by that script, using
 [mesa_reader](https://github.com/wmwolf/py_mesa_reader) and matplotlib running
 in the browser through [Pyodide](https://pyodide.org). Users can download the
-figure (PNG or PDF) or the script, and carry on with the script on their own
+figure (PNG, PDF or SVG) or the script, and carry on with the script on their own
 machine. Data files never leave the browser.
 
 ## Try it
@@ -34,7 +34,10 @@ dev/production switch, because every local path is relative.
 | `variables.js` | Which columns a variable needs, so the page knows which files can plot it. |
 | `mesa_script.py` | Turns a plot description into a readable script. Plain Python, no dependencies. |
 | `worker.js` | Loads Pyodide, runs the script unmodified, returns the picture. |
-| `vendor/` | The mesa_reader wheel, unmodified from PyPI. |
+| `vendor/` | The mesa_reader wheel, unmodified from PyPI, and an mkipp2 wheel (see below). |
+| `icon.svg` | The tab icon: the M of the word mark. |
+| `brand/` | Bill Wolf’s colors, typefaces and the start page’s texture, a convective star computed by `convective_star.py`. `brand.css` sets the colors and type for the whole page. |
+| `example/` | `trim_history.py`, which cuts a full history down to a small example. |
 | `plot_info/` | pgstar's T–ρ reference lines, copied from MESA (see its README). |
 
 Column labels come from the CSV files in `../data`.
@@ -82,6 +85,22 @@ mixing regions (from `mixing_type`). Scripts read the reference lines from
 Luminosity against effective temperature gets lines of constant radius, at round
 radii chosen to suit the axis limits.
 
+Masses against age or model number can show one history's mixing and burning
+regions, as the Kippenhahn quick plot does. These come from the history file
+alone, so it needs `mixing_regions` and/or `burning_regions` in
+`history_columns.list` (40 is a good value), along with `star_mass`,
+`star_age`, `model_number` and `log_R`. The regions are found by
+[mkipp2](https://github.com/zingale/mkipp2), which scripts for these plots
+need as well. For shading from profiles, density contours, or radius in place
+of mass, use mkipp2 directly.
+
+mkipp2 is not on PyPI, so `vendor/` has a wheel built from its unmodified
+source at commit 937484f, two commits after version 0.3 and much faster at
+drawing. mkipp2 is under the GPL, version 2, not this project's MIT license;
+the wheel contains its license and its complete source. To update it, run
+`pip wheel --no-deps git+https://github.com/zingale/mkipp2` and change the
+file name in `worker.js`.
+
 With more than ten files added at once, only the first is plotted; the files
 menu has All and None, a filter, and shift-click to choose a run of files.
 
@@ -98,6 +117,6 @@ node --test prototype/tests/*.test.mjs
 
 ## Not here yet
 
-Compared with the main app: color schemes and panning. Kippenhahn diagrams are
-left to [mkipp2](https://github.com/zingale/mkipp2). Plots cannot be saved
-and reopened. GYRE summaries are accepted but have not been tested.
+Compared with the main app: color schemes, opacity, marker sizes and panning.
+Plots cannot be saved and reopened. GYRE summaries work, and start out as
+points, but have only been tried with a made-up file.
