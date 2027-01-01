@@ -50,6 +50,7 @@ window.initialize_application = async function() {
 		console.log('Loading user preferences...');
 		style_manager.load_user_preferences_on_startup();
 		
+		await initializeModule('variable_manager', () => variable_manager.setup());
 		await initializeModule('series_manager', () => series_manager.setup());
 		
 		// Phase 2: Initialize visualization engine

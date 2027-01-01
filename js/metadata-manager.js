@@ -143,6 +143,12 @@ const metadata_manager = {
     
     // Get metadata for a column (with file type detection fallback)
     get_metadata: function(column_name, file_type = null) {
+        // User-defined variables carry their own label and units
+        if (typeof variable_manager !== 'undefined' && variable_manager.is_variable_key(column_name)) {
+            const variable_metadata = variable_manager.get_metadata(column_name);
+            if (variable_metadata) return variable_metadata;
+        }
+        
         // If file type is specified, use it directly
         if (file_type === 'history') {
             return metadata_manager.history_metadata.get(column_name) || metadata_manager.generate_fallback_metadata(column_name);

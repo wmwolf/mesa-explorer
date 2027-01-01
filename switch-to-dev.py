@@ -26,7 +26,7 @@ def switch_to_dev():
     # Handle production scripts - comment them out if they're active
     production_scripts = [
         'file-manager.js', 'ui-utils.js', 'style-manager.js', 'metadata-manager.js',
-        'text-markup.js', 'data-utils.js', 'series-manager.js', 'interaction-manager.js',
+        'text-markup.js', 'data-utils.js', 'expression-engine.js', 'variable-manager.js', 'series-manager.js', 'interaction-manager.js',
         'download-manager.js', 'controls-manager.js', 'mesa-explorer.js'
     ]
     
@@ -46,13 +46,14 @@ def switch_to_dev():
         content
     )
     
-    # Handle data-utils
-    content = re.sub(
-        r'^\s*<!-- <script src="/js/data-utils\.js"></script> -->',
-        r'\t\t<script src="/js/data-utils.js"></script>',
-        content,
-        flags=re.MULTILINE
-    )
+    # Handle standalone single-line development scripts
+    for script in ['data-utils.js', 'expression-engine.js', 'variable-manager.js']:
+        content = re.sub(
+            rf'^\s*<!-- <script src="/js/{re.escape(script)}"></script> -->',
+            rf'\t\t<script src="/js/{script}"></script>',
+            content,
+            flags=re.MULTILINE
+        )
     
     # Handle the UI management multi-line comment
     content = re.sub(

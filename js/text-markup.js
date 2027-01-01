@@ -2,11 +2,45 @@
 // Supports _{subscript} and ^{superscript} markup with proper tspan rendering
 
 const text_markup = {
+    // LaTeX-style commands that have a Unicode equivalent
+    symbols: {
+        odot: '☉', sun: '☉', nabla: '∇', partial: '∂', infty: '∞', pm: '±', times: '×',
+        alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', zeta: 'ζ', eta: 'η',
+        theta: 'θ', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ',
+        sigma: 'σ', tau: 'τ', phi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
+        Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Sigma: 'Σ', Phi: 'Φ', Omega: 'Ω',
+    },
+
+    // Bring every accepted way of writing a label to the braced form:
+    //   M_{\odot}  M_\odot  L_He  10^33  (and <sub>/<sup>, which some people type)
+    // Unlike LaTeX, a bare _ or ^ takes the whole following word or number, which is
+    // what the built-in labels (L_He, T_surf, ε_nuc) mean. `bare: false` turns that
+    // off for text such as file names, where underscores are just underscores.
+    normalize: function(text, bare = true) {
+        if (!text || typeof text !== 'string') return text;
+        let result = text
+            .replace(/<sub>(.*?)<\/sub>/gi, '_{$1}')
+            .replace(/<sup>(.*?)<\/sup>/gi, '^{$1}');
+        if (bare) {
+            // A chain such as T_eff_polar reads as one subscript, "eff polar"
+            result = result.replace(
+                /([_^])(\\[A-Za-z]+|[+-]?\d+(?:\.\d+)?|[\p{L}\d]+(?:_[\p{L}\d]+)*)/gu,
+                (match, mark, word) => `${mark}{${word.replace(/_/g, ' ')}}`
+            );
+        }
+        return result.replace(/\\([A-Za-z]+)/g, (match, name) => text_markup.symbols[name] || match);
+    },
+
+    escape_html: function(text) {
+        return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    },
+
     // Parse LaTeX-style markup into structured format
-    parse_markup: function(text) {
+    parse_markup: function(text, options = {}) {
         if (!text || typeof text !== 'string') {
             return { segments: [{ type: 'text', content: text || '' }] };
         }
+        text = text_markup.normalize(text, options.bare !== false);
         
         const segments = [];
         let currentPos = 0;
@@ -98,6 +132,7 @@ const text_markup = {
         };
         
         const opts = { ...defaultOptions, ...options };
+        text = text_markup.normalize(text, opts.bare !== false);
         
         if (!text || !text.match(/[_^]\{[^}]*\}/)) {
             // No markup found, set as simple text
@@ -106,7 +141,7 @@ const text_markup = {
         }
         
         // Use innerHTML-style approach by building HTML-like string then parsing
-        let htmlContent = text;
+        let htmlContent = text_markup.escape_html(text);
         
         // Use baseline-shift for all text (rotation is now handled at group level)
         htmlContent = htmlContent.replace(/\^\{([^}]*)\}/g, (_, content) => {
@@ -173,7 +208,7 @@ const text_markup = {
         }
         
         // Remove markup patterns but keep the content
-        return text.replace(/[_^]\{([^}]*)\}/g, '$1');
+        return text_markup.normalize(text).replace(/[_^]\{([^}]*)\}/g, '$1');
     },
     
     // Convert LaTeX-style markup to HTML <sup> and <sub> elements
@@ -182,7 +217,7 @@ const text_markup = {
             return text || '';
         }
         
-        let result = text;
+        let result = text_markup.escape_html(text_markup.normalize(text));
         
         // Replace superscripts: ^{content} → <sup>content</sup>
         result = result.replace(/\^\{([^}]*)\}/g, (_, content) => {
