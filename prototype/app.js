@@ -4,7 +4,8 @@
 
 import { columnPicker, description, loadDescriptions } from './columns.js';
 import { compact, interact, tidy, valueAt } from './figure.js';
-import { availablePlots, quickPlots } from './quick-plots.js';
+import { highlighted } from './highlight.js';
+import { availablePlots, quickPlots, unlogAxes } from './quick-plots.js';
 import { availability, renameIn } from './variables.js';
 
 const $ = selector => document.querySelector(selector);
@@ -26,6 +27,7 @@ let plot = {
 	variables: loadVariables(), // {name, expression, applied, label, units}; see variables.js
 	figure: { width: 6.4, height: 4.8, title: '', font: 10, legend: 'best' },
 	trho: { burning: true, degeneracy: true, radiation: true, gamma1: true, bands: true, mixing: true }, // see "T-rho"
+	hr: { radius: true }, // see "HR diagram"
 	style: loadStyle(), // see "style" below
 };
 let columns = new Set(); // columns that every selected file has
@@ -68,6 +70,15 @@ function choice(name, options, value, onchange) {
 	select.append(...options.map(([v, text]) => new Option(text, v, false, v === value)));
 	select.onchange = () => onchange(select.value);
 	return select;
+}
+
+// A few short options, all in view. Each is [value, text, tip].
+function segmented(name, options, value, onchange) {
+	return element('div', 'btn-group btn-group-sm segmented', { role: 'radiogroup', ariaLabel: name }, ...options.map(([v, text, tip]) => {
+		const input = element('input', 'btn-check', { type: 'radio', name, checked: v === value, ariaLabel: `${name}: ${text}` });
+		input.onchange = () => onchange(v);
+		return element('label', 'btn btn-outline-secondary', { title: tip }, input, text);
+	}));
 }
 
 const usedFiles = () => files.filter(f => f.use);
@@ -288,9 +299,8 @@ function missingTip(quick, type) {
 		+ `from other columns: a variable named ${quick.missing[0][0]} unlocks this plot.`;
 }
 
-// Quick plots name log columns. Where an axis's log columns span more than
-// this many decades, it shows the un-logged columns on a log axis instead.
-const WIDE = 1.5;
+// Quick plots name log columns. Once Python has measured them, unlogAxes may
+// swap in the un-logged columns, on log axes.
 const plotColumns = () => [plot.x.column, ...plot.left.series.map(s => s.column), ...plot.right.series.map(s => s.column)];
 
 async function useQuickPlot(quick) {
@@ -304,15 +314,8 @@ async function useQuickPlot(quick) {
 	const shown = JSON.stringify(plotColumns());
 	const { ranges } = await ask({ type: 'ranges', files: usedFiles().map(f => f.name), columns: logs });
 	if (!ranges || JSON.stringify(plotColumns()) !== shown) return; // changed meanwhile
-	// All of an axis or none of it, and not when MESA's -99 stands in for log(0)
-	const choose = list => {
-		if (!list.length || !list.every(c => unlogged.has(c) && ranges[c])) return list;
-		const low = Math.min(...list.map(c => ranges[c][0]));
-		const high = Math.max(...list.map(c => ranges[c][1]));
-		return high - low > WIDE && low > -90 ? list.map(c => unlogged.get(c)) : list;
-	};
-	const [x] = choose([quick.x]);
-	const better = { ...quick, x, left: choose(quick.left), right: choose(right) };
+	const [[x], left, rightColumns] = unlogAxes([[quick.x], quick.left, right], unlogged, ranges);
+	const better = { ...quick, x, left, right: rightColumns };
 	if (JSON.stringify([better.x, ...better.left, ...better.right]) === shown) return;
 	usePlot(better);
 	drawControls();
@@ -322,7 +325,7 @@ async function useQuickPlot(quick) {
 function drawControls() {
 	const focused = document.activeElement?.closest?.('#controls') && document.activeElement.ariaLabel;
 	drawQuick();
-	$('#controls').replaceChildren(axisControls('x'), axisControls('left'), axisControls('right'), ...trhoControls(), variableControls(), ...noteControls(), figureControls(), styleControls());
+	$('#controls').replaceChildren(axisControls('x'), axisControls('left'), axisControls('right'), ...trhoControls(), ...hrControls(), variableControls(), ...noteControls(), figureControls(), styleControls());
 
 	// Redrawing replaces the focused control, so put keyboard users back on it
 	const again = focused && [...$('#controls').querySelectorAll('[aria-label]')].find(n => n.ariaLabel === focused);
@@ -364,7 +367,7 @@ function clearLimits(axis) {
 }
 
 // Each group of controls is a card headed by a mathematical glyph
-const GLYPHS = { x: 'x', left: 'y', right: 'y′', trho: 'ρ', variables: 'ƒ', notes: '¶', figure: '□', style: '◐' };
+const GLYPHS = { x: 'x', left: 'y', right: 'y′', trho: 'ρ', hr: 'R', variables: 'ƒ', notes: '¶', figure: '□', style: '◐' };
 const SECTION_IDS = { x: 'axis-x', left: 'axis-left', right: 'axis-right', figure: 'figure-settings' };
 
 function section(key, title, ...extras) {
@@ -1008,7 +1011,11 @@ function styleControls() {
 	const width = textbox('Line width', styleValue('lines.linewidth') ?? '', () => {}, { type: 'number', min: 0.1, max: 20, step: 0.25 });
 	width.onchange = () => { if (width.valueAsNumber > 0) setStyle({ 'lines.linewidth': width.valueAsNumber }); };
 
-	const units = choice('Units', [['[]', 'Luminosity [erg/s]'], ['()', 'Luminosity (erg/s)']], style.units, value => {
+	// How axis labels set off their units, whatever those are
+	const units = segmented('Units in axis labels', [
+		['[]', '[brackets]', 'Such as Luminosity [erg/s]'],
+		['()', '(parentheses)', 'Such as Luminosity (erg/s)'],
+	], style.units, value => {
 		style.units = value;
 		styleChanged();
 	});
@@ -1042,7 +1049,7 @@ function styleControls() {
 		element('div', 'field', {}, element('span', '', { textContent: 'Style' }), base),
 		element('div', 'field', {}, element('span', '', { textContent: 'Font' }), font),
 		element('div', 'field', {}, element('span', '', { textContent: 'Lines' }), width),
-		element('div', 'field', {}, element('span', '', { textContent: 'Units' }), units),
+		element('div', 'field', {}, element('span', '', { textContent: 'Units in' }), units),
 		checks, changes, problems, upload,
 		element('div', 'style-files', {}, button('Save as .mplstyle', 'btn btn-sm btn-outline-secondary', saveStyleFile,
 			{ title: 'Download this style, changes included, to use with plt.style.use' })));
@@ -1095,18 +1102,42 @@ function trhoControls() {
 		box.classList.toggle('text-body-secondary', disabled);
 		return box;
 	};
-	const references = element('div', 'trho-checks', {}, ...REFERENCES.map(([key, text]) => toggle(key, text)));
+	const references = element('div', 'reference-checks', {}, ...REFERENCES.map(([key, text]) => toggle(key, text)));
 	const profile = oneProfile();
 	const bandsTip = !profile ? 'For a single profile file.'
 		: !burningSource().length ? 'Needs eps_nuc (or reaction categories such as pp and cno) in profile_columns.list, or a variable named eps_nuc.' : '';
 	const mixingTip = !profile ? 'For a single profile file.'
 		: !columns.has('mixing_type') ? 'Needs mixing_type in profile_columns.list.' : '';
-	const along = element('div', 'trho-checks', {},
+	const along = element('div', 'reference-checks', {},
 		toggle('bands', 'Burning regions', { disabled: Boolean(bandsTip), tip: bandsTip || 'Wide bands where ε_nuc exceeds 1, 10³ and 10⁷ erg/g/s' }),
 		toggle('mixing', 'Mixing regions', { disabled: Boolean(mixingTip), tip: mixingTip || 'Colors the profile by mixing type, as pgstar does' }));
 	set.append(
 		element('div', 'form-text mt-0 mb-1', { textContent: 'Reference lines (from MESA’s pgstar)' }), references,
 		element('div', 'form-text mt-2 mb-1', { textContent: 'Along the profile' }), along);
+	return [set];
+}
+
+// ------------------------------------------------------------- HR diagram
+//
+// Luminosity against effective temperature can carry lines of constant
+// radius. Must match mesa_script.py.
+
+const EFFECTIVE_TEMPERATURE = new Set(['log_Teff', 'Teff', 'effective_T']);
+const LUMINOSITY = new Set(['log_L', 'L', 'luminosity']);
+
+const isHR = () => EFFECTIVE_TEMPERATURE.has(plot.x.column) && plotted(plot.left).length > 0
+	&& plotted(plot.left).every(s => LUMINOSITY.has(s.column));
+const hrSpec = () => (isHR() ? { lines: plot.hr.radius ? ['radius'] : [] } : null);
+
+function hrControls() {
+	if (!isHR()) return [];
+	const { hr } = plot;
+	const radius = checkbox('Constant radius', hr.radius, on => { hr.radius = on; update(); });
+	radius.title = 'Lines of constant R, from L = 4πR²σT⁴, at round radii that suit the axis limits';
+	const set = section('hr', 'HR diagram extras');
+	set.append(
+		element('div', 'form-text mt-0 mb-1', { textContent: 'Reference lines' }),
+		element('div', 'reference-checks', {}, radius));
 	return [set];
 }
 
@@ -1203,6 +1234,7 @@ function describePlot() {
 		right: side(plot.right),
 		notes,
 		trho: trhoSpec(),
+		hr: hrSpec(),
 		variables: plot.variables
 			.filter(v => usable.get(v.name)?.ok)
 			.map(({ name, applied, label, units }) => ({ name, expression: applied, label, units })),
@@ -1245,7 +1277,7 @@ let imageUrl;
 function show({ hint, script: source, labels, image, view: newView, error }) {
 	script = source ?? '';
 	view = newView;
-	$('#script').textContent = script;
+	$('#script').replaceChildren(...highlighted(script));
 	$('#error').hidden = !error;
 	$('#error').textContent = error ?? '';
 	for (const [side, text] of Object.entries(labels ?? {})) plot[side].auto = text;

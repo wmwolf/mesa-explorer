@@ -29,6 +29,7 @@ dev/production switch, because every local path is relative.
 | `app.js` | Page and controls. Only edits a plot description (a small JSON object). |
 | `columns.js` | Column descriptions and the searchable column picker. |
 | `figure.js` | Dragging and clicking on the figure. |
+| `highlight.js` | Syntax highlighting for the script preview. |
 | `quick-plots.js` | The one-click plots. Add to the list to offer more. |
 | `variables.js` | Which columns a variable needs, so the page knows which files can plot it. |
 | `mesa_script.py` | Turns a plot description into a readable script. Plain Python, no dependencies. |
@@ -57,7 +58,9 @@ the browser between visits.
 Every log column also offers its un-logged version, just as mesa_reader does:
 `Rho` next to `logRho`, read in the script as `profile.Rho` (that is,
 `10**logRho`). An axis showing only un-logged quantities starts out
-logarithmic; the Log box overrides it. Scripts read files from a `LOGS` folder
+logarithmic; the Log box overrides it. Quick plots use un-logged quantities on
+every axis once any axis spans a full decade, and log quantities on linear axes
+otherwise, so the two are never mixed. Scripts read files from a `LOGS` folder
 set once at the top.
 
 The Style card picks one of matplotlib's styles or an uploaded .mplstyle file
@@ -75,6 +78,9 @@ P_rad ≈ P_gas, Γ₁ < 4/3), and a single profile can show its burning regions
 (from `eps_nuc`, or the reaction categories in MESA's default output) and its
 mixing regions (from `mixing_type`). Scripts read the reference lines from
 `$MESA_DIR/data/star_data/plot_info`.
+
+Luminosity against effective temperature gets lines of constant radius, at round
+radii chosen to suit the axis limits.
 
 With more than ten files added at once, only the first is plotted; the files
 menu has All and None, a filter, and shift-click to choose a run of files.

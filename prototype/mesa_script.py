@@ -19,6 +19,7 @@ A plot description ("spec") looks like this; anything marked * is optional:
       "style"*: {"base": "ggplot", "rc": {"xtick.direction": "in"}, "units": "[]" or "()"},
       "trho"*: {"lines": ["burning", "degeneracy", "radiation", "gamma1"],
                 "burning": "eps_nuc" or ["pp", "cno", "tri_alpha"], "mixing": true},
+      "hr"*: {"lines": ["radius"]},
       "legend"*: {"show": true, "loc": "best"}
     }
 
@@ -459,82 +460,153 @@ def trho_decorations(spec, var, x_source, y_source):
     return lines, {"numpy"}
 
 
-def reference_lines(spec):
+# Helpers every script with reference lines gets. LOG_X, LOG_Y, X, Y and QUANTITIES are filled in.
+REFERENCE_HELPERS = r'''
+def along(line):
+    """Points every two pixels along a line, in display coordinates."""
+    xy = line.get_transform().transform(line.get_xydata())
+    xy = xy[np.isfinite(xy).all(axis=1)]
+    t = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])  # distance from the start
+    s = np.arange(0, t[-1], 2)
+    return np.column_stack([np.interp(s, t, xy[:, 0]), np.interp(s, t, xy[:, 1])])
+
+
+def covers(box, points):
+    """How many points lie under a box, both in display coordinates."""
+    return np.count_nonzero((points[:, 0] > box.x0) & (points[:, 0] < box.x1)
+                            & (points[:, 1] > box.y0) & (points[:, 1] < box.y1))
+
+
+def place_label(text, x, y, taken, points, lines, rotate):
+    """Slide a label along its line to where it covers the least data (then fewest other
+    reference lines), inside the plot and clear of other labels. A rotated label lies along it."""
+    inside, best = ax.get_window_extent(), None
+    xy = ax.transData.transform(np.column_stack([x, y]))
+    for i in np.linspace(len(x) - 1, 0, 25).astype(int):  # from where the line leaves the plot
+        # Ways to put the label at this point: alignment, offset in points, angle
+        if rotate:  # along the line, just above or just below it
+            dx, dy = xy[min(i + 1, len(x) - 1)] - xy[max(i - 1, 0)]
+            angle = np.degrees(np.arctan2(dy, dx))
+            angle = (angle + 90) % 180 - 90  # never upside down
+            normal = 3 * np.array([-np.sin(np.radians(angle)), np.cos(np.radians(angle))])
+            choices = [("center", "bottom", tuple(normal), angle), ("center", "top", tuple(-normal), angle)]
+        else:  # level, in any of the four corners around the point
+            choices = [("right", "top", (-3, -3), 0), ("left", "bottom", (3, 3), 0),
+                       ("right", "bottom", (-3, 3), 0), ("left", "top", (3, -3), 0)]
+        for ha, va, offset, angle in choices:
+            text.xy, text.xyann = (x[i], y[i]), offset
+            text.set(ha=ha, va=va, rotation=angle, rotation_mode="anchor")
+            box = text.get_window_extent().expanded(1.1, 1.3)
+            if not (inside.contains(box.x0, box.y0) and inside.contains(box.x1, box.y1)):
+                continue
+            # Covering data is bad, a reference line a tenth as bad, and another label out of the question
+            covered = covers(box, points) + covers(box, lines) / 10 + 10**6 * sum(map(box.overlaps, taken))
+            if best is None or covered < best[0]:
+                best = covered, (x[i], y[i]), offset, ha, va, angle
+    if best is None:
+        text.remove()  # no room for it
+        return
+    _, text.xy, text.xyann, ha, va, angle = best
+    text.set(ha=ha, va=va, rotation=angle, rotation_mode="anchor")
+    taken.append(text.get_window_extent())
+
+
+def reference_line(LOG_X, LOG_Y, label, times=0.6, rotate=False, **style):
+    """Draw a line given in QUANTITIES, and label it (along the line, if rotate).
+
+    Its width is `times` the style's line width."""
+    x, y = X, Y
+    ax.plot(x, y, linewidth=times * plt.rcParams["lines.linewidth"], zorder=1, **style)
+    guides.append(ax.get_lines()[-1])
+    # Only the part in view can hold the label, which place_label positions later
+    (x0, x1), (y0, y1) = sorted(ax.get_xlim()), sorted(ax.get_ylim())
+    seen = (x > x0) & (x < x1) & (y > y0) & (y < y1)
+    if seen.any():
+        text = ax.annotate(label, (0, 0), xytext=(0, 0), textcoords="offset points", color=style.get("color"), fontsize="small")
+        labels.append((text, x[seen], y[seen], guides[-1], rotate))
+'''
+
+LOG_LIMITS = '''
+def log_limits(limits, least):
+    """Log of an axis's limits. A linear axis may reach zero, so stop at `least` times its top."""
+    low, high = sorted(limits)
+    return np.log10([low if low > 0 else least * high, high])
+'''
+
+ROUND_RADII = '''
+def round_radii(low, high):
+    """Round numbers between two radii: powers of ten, or closer together if few of those fit."""
+    decades = 10.0 ** np.arange(np.floor(np.log10(low)), np.ceil(np.log10(high)) + 1)
+    choices = [np.outer(decades, steps).ravel() for steps in ([1], [1, 3], [1, 2, 5])]
+    for radii in [*choices, MaxNLocator(6).tick_values(low, high)]:
+        radii = radii[(radii > low) & (radii < high)]
+        if len(radii) >= 4:
+            break
+    return radii
+'''
+
+
+def reference_script(x_name, y_name, axes, quantities, draw, extra=()):
+    """Lines of script that define the helpers, draw reference lines with `draw`, then label them.
+
+    `extra` holds more helpers, as (name, what it does, source)."""
+    x_log, y_log = axes
+    filled = {
+        "LOG_X": x_name, "LOG_Y": y_name, "QUANTITIES": quantities,
+        "x, y = X, Y": f"x, y = {x_name if x_log else f'10**{x_name}'}, {y_name if y_log else f'10**{y_name}'}",
+    }  # fmt: skip
+    helpers = REFERENCE_HELPERS
+    for blank, text in filled.items():
+        helpers = helpers.replace(blank, text)
+    about = [
+        ("reference_line", "draws one line, and saves its label for later"),
+        ("place_label", "moves a label along its line to the clearest spot"),
+        ("along, covers", "used by place_label to measure what a label would hide"),
+        *((name, what) for name, what, _ in extra),
+    ]
+    return [
+        "# ------------------------- helpers for the reference lines -------------------------",
+        "#",
+        "# The reference lines are guides drawn behind the data. Most of the work is in their",
+        "# labels: each should sit on its own line without hiding the data or another label.",
+        "# That depends on the finished layout, so all lines are drawn first and labeled last.",
+        "#",
+        *(f"#   {name:<16}{what}" for name, what in about),
+        "#",
+        "# To change which lines appear or how they look, skip to \"draw the reference lines\".",
+        "",
+        *"\n".join([helpers, *(source for _, _, source in extra)]).splitlines(),
+        "",
+        "",
+        "# ---------------------------- draw the reference lines -----------------------------",
+        "",
+        "ax.set(xlim=ax.get_xlim(), ylim=ax.get_ylim())  # keep the data's limits",
+        "data = [line for a in fig.axes for line in a.get_lines()]  # everything drawn so far",
+        "guides, labels = [], []  # filled in by reference_line",
+        "",
+        *draw,
+        "",
+        "# Label them, now that everything is drawn",
+        "fig.draw_without_rendering()  # settle the layout, so labels can see where everything is",
+        "points = np.vstack([line.get_transform().transform(line.get_xydata()) for line in data])",
+        "taken = [ax.get_legend().get_window_extent()] if ax.get_legend() else []  # boxes labels must avoid",
+        "for text, x, y, line, rotate in labels:",
+        "    others = [along(guide) for guide in guides if guide is not line]",
+        "    place_label(text, x, y, taken, points, np.vstack(others) if others else np.empty((0, 2)), rotate)",
+    ]
+
+
+def trho_reference_lines(spec):
     """pgstar's reference lines, drawn from MESA's own data: (lines, needs)."""
     axes = trho_axes(spec)
     families = (spec.get("trho") or {}).get("lines") or []
     if not axes or not families:
         return [], set()
-    x_log, y_log = axes
     lines = [
-        "# Reference lines from pgstar. They need MESA's data: set MESA_DIR, or point",
+        "# These lines come from pgstar. They need MESA's data: set MESA_DIR, or point",
         "# PLOT_INFO at a copy of $MESA_DIR/data/star_data/plot_info.",
         'PLOT_INFO = Path(os.environ.get("MESA_DIR", "")) / "data" / "star_data" / "plot_info"',
         "",
-        "",
-        "ax.set(xlim=ax.get_xlim(), ylim=ax.get_ylim())  # keep the data's limits",
-        "data = [line for a in fig.axes for line in a.get_lines()]",
-        "guides, labels = [], []  # reference lines, and their labels to place once all are drawn",
-        "",
-        "",
-        "def along(line):",
-        '    """Points every two pixels along a line, in display coordinates."""',
-        "    xy = line.get_transform().transform(line.get_xydata())",
-        "    xy = xy[np.isfinite(xy).all(axis=1)]",
-        "    t = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])",
-        "    s = np.arange(0, t[-1], 2)",
-        "    return np.column_stack([np.interp(s, t, xy[:, 0]), np.interp(s, t, xy[:, 1])])",
-        "",
-        "",
-        "def covers(box, points):",
-        "    return np.count_nonzero((points[:, 0] > box.x0) & (points[:, 0] < box.x1)",
-        "                            & (points[:, 1] > box.y0) & (points[:, 1] < box.y1))",
-        "",
-        "",
-        "def place_label(text, x, y, taken, points, lines, rotate):",
-        '    """Slide a label along its line to where it covers the least data (then fewest other',
-        '    reference lines), inside the plot and clear of other labels. A rotated label lies along it."""',
-        "    inside, best = ax.get_window_extent(), None",
-        "    xy = ax.transData.transform(np.column_stack([x, y]))",
-        "    for i in np.linspace(len(x) - 1, 0, 25).astype(int):  # from where the line leaves the plot",
-        "        if rotate:",
-        "            dx, dy = xy[min(i + 1, len(x) - 1)] - xy[max(i - 1, 0)]",
-        "            angle = np.degrees(np.arctan2(dy, dx))",
-        "            angle = (angle + 90) % 180 - 90  # never upside down",
-        "            normal = 3 * np.array([-np.sin(np.radians(angle)), np.cos(np.radians(angle))])",
-        '            choices = [("center", "bottom", tuple(normal), angle), ("center", "top", tuple(-normal), angle)]',
-        "        else:",
-        '            choices = [("right", "top", (-3, -3), 0), ("left", "bottom", (3, 3), 0),',
-        '                       ("right", "bottom", (-3, 3), 0), ("left", "top", (3, -3), 0)]',
-        "        for ha, va, offset, angle in choices:",
-        "            text.xy, text.xyann = (x[i], y[i]), offset",
-        '            text.set(ha=ha, va=va, rotation=angle, rotation_mode="anchor")',
-        "            box = text.get_window_extent().expanded(1.1, 1.3)",
-        "            if not (inside.contains(box.x0, box.y0) and inside.contains(box.x1, box.y1)):",
-        "                continue",
-        "            covered = covers(box, points) + covers(box, lines) / 10 + 10**6 * sum(map(box.overlaps, taken))",
-        "            if best is None or covered < best[0]:",
-        "                best = covered, (x[i], y[i]), offset, ha, va, angle",
-        "    if best is None:",
-        "        text.remove()  # no room for it",
-        "        return",
-        "    _, text.xy, text.xyann, ha, va, angle = best",
-        '    text.set(ha=ha, va=va, rotation=angle, rotation_mode="anchor")',
-        "    taken.append(text.get_window_extent())",
-        "",
-        "",
-        "def reference_line(log_rho, log_T, label, times=0.6, rotate=False, **style):",
-        '    """Draw a line given in log density and log temperature, and label it (along the line, if rotate).',
-        "",
-        '    Its width is `times` the style\'s line width."""',
-        f"    x, y = {'log_rho' if x_log else '10**log_rho'}, {'log_T' if y_log else '10**log_T'}",
-        '    ax.plot(x, y, linewidth=times * plt.rcParams["lines.linewidth"], zorder=1, **style)',
-        "    (x0, x1), (y0, y1) = sorted(ax.get_xlim()), sorted(ax.get_ylim())",
-        "    seen = (x > x0) & (x < x1) & (y > y0) & (y < y1)",
-        "    guides.append(ax.get_lines()[-1])",
-        "    if seen.any():",
-        '        text = ax.annotate(label, (0, 0), xytext=(0, 0), textcoords="offset points", color=style.get("color"), fontsize="small")',
-        "        labels.append((text, x[seen], y[seen], guides[-1], rotate))",
     ]
     load = "*np.loadtxt(PLOT_INFO / f\"{name}.data\", unpack=True)"
     if "burning" in families:
@@ -551,16 +623,60 @@ def reference_lines(spec):
             "reference_line(log_rho, np.log10(3.2e7) + (log_rho - np.log10(0.7)) / 3,",
             f'               {py_str(RADIATION_LABEL)}, color="gray", linestyle="-.", rotate=True)',
         ]
-    lines += [
-        "",
-        "fig.draw_without_rendering()  # settle the layout, so labels can see where everything is",
-        "points = np.vstack([line.get_transform().transform(line.get_xydata()) for line in data])",
-        "taken = [ax.get_legend().get_window_extent()] if ax.get_legend() else []  # boxes labels must avoid",
-        "for text, x, y, line, rotate in labels:",
-        "    others = [along(guide) for guide in guides if guide is not line]",
-        "    place_label(text, x, y, taken, points, np.vstack(others) if others else np.empty((0, 2)), rotate)",
+    return reference_script("log_rho", "log_T", axes, "log density and log temperature", lines), {"numpy", "os"}
+
+
+# ----------------------------------------------------------- HR diagrams
+#
+# Luminosity (in L_sun) against effective temperature can carry lines of
+# constant radius, from L = 4 pi R^2 sigma Teff^4.
+
+EFFECTIVE_TEMPERATURE = {"log_Teff", "Teff", "effective_T"}
+LUMINOSITY = {"log_L", "L", "luminosity"}
+
+
+def hr_axes(spec):
+    """(x is logged, y is logged) if the plot is luminosity against effective temperature, else None."""
+    x = spec["x"]["column"]
+    left = [s["column"] for s in spec["left"]["series"]]
+    if x in EFFECTIVE_TEMPERATURE and left and all(c in LUMINOSITY for c in left):
+        return x.startswith("log"), left[0].startswith("log")
+    return None
+
+
+def hr_reference_lines(spec):
+    """Lines of constant radius, at round radii that suit the axis limits: (lines, needs)."""
+    axes = hr_axes(spec)
+    if not axes or "radius" not in ((spec.get("hr") or {}).get("lines") or []):
+        return [], set()
+
+    def log_limits(which, logged):
+        if logged:
+            return f"np.sort(ax.get_{which}lim())"
+        return f"log_limits(ax.get_{which}lim(), {1e-2 if which == 'x' else 1e-3:g})"
+
+    draw = [
+        "# Constant radius: L = R^2 (Teff / Teff_sun)^4 in solar units, a straight line in the logs",
+        "LOG_TEFF_SUN = np.log10(5772)",
+        f"log_Teff, log_L = {log_limits('x', axes[0])}, {log_limits('y', axes[1])}  # what is in view",
+        "log_R = log_L / 2 - 2 * (log_Teff[::-1] - LOG_TEFF_SUN)  # smallest and largest in view, in R_sun",
+        "for radius in round_radii(*10**log_R):",
+        "    ends = np.clip(LOG_TEFF_SUN + (log_L - 2 * np.log10(radius)) / 4, *log_Teff)  # where it leaves the plot",
+        "    line = np.linspace(*ends, 200)",
+        "    reference_line(line, 2 * np.log10(radius) + 4 * (line - LOG_TEFF_SUN),",
+        '                   rf"${radius:g}\\,R_\\odot$", color="gray", linestyle="--", rotate=True)',
     ]
-    return lines, {"numpy", "os"}
+    extra = [("round_radii", "picks round radii that suit the axis limits", ROUND_RADII)]
+    if not all(axes):
+        extra.insert(0, ("log_limits", "log of an axis's limits, even if it reaches zero", LOG_LIMITS))
+    script = reference_script(
+        "log_Teff", "log_L", axes, "log effective temperature and log luminosity", draw, extra)
+    return script, {"numpy", "MaxNLocator"}
+
+
+def reference_lines(spec):
+    """Reference lines for the kinds of plot that have them: (lines, needs)."""
+    return hr_reference_lines(spec) if hr_axes(spec) else trho_reference_lines(spec)
 
 
 # ------------------------------------------------------------------- style
@@ -1038,6 +1154,8 @@ def build_script(spec, metadata=None):
         imports.append("import numpy as np")
     if any("Line2D" in line for line in key):
         imports.append("from matplotlib.lines import Line2D")
+    if "MaxNLocator" in needs:
+        imports.append("from matplotlib.ticker import MaxNLocator")
     notes = note_lines(spec, var, group, file_labels)
     save = ['# fig.savefig("figure.pdf")', "plt.show()"]
     folder = [

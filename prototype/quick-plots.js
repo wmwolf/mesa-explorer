@@ -3,10 +3,10 @@
 // column and at least one left-hand column exist; otherwise it is offered
 // grayed out, with what is missing.
 //
-// Log columns that span more than 1.5 decades in the files at hand are shown
-// un-logged on a log axis instead (see useQuickPlot in app.js), so the same
-// list suits a main-sequence model and a giant. `log` forces log axes, and
-// `min` sets lower limits, for columns that are already linear.
+// If any axis's log columns span a full decade in the files at hand, every log
+// column in the plot is shown un-logged on a log axis instead (see unlogAxes),
+// so the same list suits a main-sequence model and a giant. `log` forces log
+// axes, and `min` sets lower limits, for columns that are already linear.
 
 export const QUICK_PLOTS = {
 	history: [
@@ -48,4 +48,19 @@ export function quickPlots(type, columns) {
 
 export function availablePlots(type, columns) {
 	return quickPlots(type, columns).filter(plot => !plot.missing);
+}
+
+// Columns for each axis, un-logged if the data are wide enough to label a log
+// axis well. All the plot's log columns change or none do: a log axis beside a
+// linear axis of logs is confusing. `unlogged` maps log_L to L, and `ranges`
+// maps log_L to its [low, high].
+const DECADES = 1;
+
+export function unlogAxes(axes, unlogged, ranges) {
+	const logged = axes.map(list => list.filter(c => unlogged.has(c) || /^log/.test(c))).filter(list => list.length);
+	// -99 is MESA's log(0), which a log axis cannot show
+	const possible = logged.flat().every(c => unlogged.has(c) && ranges[c]?.[0] > -90);
+	const wide = list => Math.max(...list.map(c => ranges[c][1])) - Math.min(...list.map(c => ranges[c][0])) >= DECADES;
+	if (!possible || !logged.some(wide)) return axes;
+	return axes.map(list => list.map(c => unlogged.get(c) ?? c));
 }
