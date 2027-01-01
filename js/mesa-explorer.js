@@ -202,6 +202,7 @@ vis = {
 		vis.files = file_manager.active_files;
 
 		if (vis.files.length === 0) {
+			variable_manager.update_status();
 			vis.clear_plot();
 			vis.show_right_axis_controls(true); // Show controls when no files
 			return;
@@ -209,6 +210,10 @@ vis = {
 
 		// Always show right axis controls in both single and multi-file modes
 		vis.show_right_axis_controls(true);
+
+		// Compute user-defined variables into file data before columns are compared
+		variable_manager.sync_files();
+		variable_manager.update_status();
 
 		// Find intersection of column names across all selected files
 		vis.pause = true;
@@ -391,7 +396,7 @@ vis = {
 				const metadata = metadata_manager.get_metadata(d.key);
 				
 				// Create dual-line display: raw name + formatted name with units
-				let html = `<samp>${d.key}</samp>`;
+				let html = variable_manager.column_label_html(d.key);
 				
 				// Add formatted line if different from raw name or has units
 				const formattedName = metadata.series_name;

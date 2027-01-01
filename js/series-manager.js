@@ -358,7 +358,7 @@ const series_manager = {
 				const metadata = metadata_manager.get_metadata(d.key, currentFileType);
 				
 				// Create dual-line display: raw name + formatted name with units
-				let html = `<samp>${d.key}</samp>`;
+				let html = variable_manager.column_label_html(d.key);
 				
 				// Add formatted line if different from raw name or has units
 				const formattedName = metadata.series_name;

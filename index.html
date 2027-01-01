@@ -191,6 +191,44 @@
 						</div>
 					</div>
 					<div class="list-group" id="file-list"></div>
+
+					<!-- User-defined variables -->
+					<div id="variables-panel" class="mt-4">
+						<div class="d-flex justify-content-between align-items-center mb-2">
+							<h2 class="h3 mb-0">Variables</h2>
+							<div class="d-flex gap-1">
+								<button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#variables-help" aria-expanded="false" aria-controls="variables-help" title="Syntax help">
+									<i class="bi bi-question-circle"></i>
+								</button>
+								<button class="btn btn-outline-primary btn-sm" type="button" id="add-variable">
+									<i class="bi bi-plus-circle"></i> Add
+								</button>
+							</div>
+						</div>
+						<div class="collapse" id="variables-help">
+							<div class="card card-body p-2 mb-2 small">
+								<p class="mb-1">Combine columns with numpy-style expressions. Variables appear in the column menus whenever every selected file has the columns they use.</p>
+								<dl class="mb-0">
+									<dt>Operators</dt>
+									<dd><code>+ - * / % **</code> (<code>^</code> also means power), parentheses</dd>
+									<dt>Indexing</dt>
+									<dd><code>x[0]</code> first value, <code>x[-1]</code> last value</dd>
+									<dt>Element-wise</dt>
+									<dd><code>abs sqrt exp log log10 log2 sin cos tan arcsin arccos arctan sinh cosh tanh floor ceil sign</code>, <code>max(a, b)</code>, <code>min(a, b)</code></dd>
+									<dt>Whole column</dt>
+									<dd><code>max(x) min(x) mean(x) median(x) std(x) sum(x) len(x)</code></dd>
+									<dt>Calculus</dt>
+									<dd><code>gradient(y, x)</code> like <code>np.gradient</code>; <code>cumtrapz(y, x)</code> running integral from 0; <code>trapz(y, x)</code> total integral; <code>cumsum(y)</code>. Without <code>x</code>, row number is used.</dd>
+									<dt>Constants (cgs)</dt>
+									<dd><code>pi e G c Msun Rsun Lsun au yr</code></dd>
+									<dt>Odd column names</dt>
+									<dd>Wrap in backticks: <code>`Re(freq)`</code></dd>
+								</dl>
+							</div>
+						</div>
+						<p id="variables-empty" class="small text-body-secondary fst-italic">No variables yet. Add one to plot a quantity built from your columns, like <code>10**log_L / Lsun</code>.</p>
+						<div id="variable-list"></div>
+					</div>
 				</div>
 				<div class="col-sm-8" id="visualization-column">
 					<h1>Visualization</h1>
@@ -645,6 +683,8 @@
 		
 		<!-- Data processing layer -->
 		<!-- <script src="/js/data-utils.js"></script> -->
+		<!-- <script src="/js/expression-engine.js"></script> -->
+		<!-- <script src="/js/variable-manager.js"></script> -->
 		
 		<!-- UI management -->
 		<!-- <script src="/js/series-manager.js"></script>
@@ -661,6 +701,8 @@
 		<script src="/mesa-explorer/js/metadata-manager.js"></script>
 		<script src="/mesa-explorer/js/text-markup.js"></script>
 		<script src="/mesa-explorer/js/data-utils.js"></script>
+		<script src="/mesa-explorer/js/expression-engine.js"></script>
+		<script src="/mesa-explorer/js/variable-manager.js"></script>
 		<script src="/mesa-explorer/js/series-manager.js"></script>
 		<script src="/mesa-explorer/js/interaction-manager.js"></script>
 		<script src="/mesa-explorer/js/download-manager.js"></script>
