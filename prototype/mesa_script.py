@@ -13,7 +13,12 @@ A plot description ("spec") looks like this; anything marked * is optional:
       "right"*: {"series": [], <axis options>},
       "notes"*: [{"file": "history.data", "column": "log_L", "text": "TAMS",
                   "row": 211, "model"*: 212, "dx"*: 0, "dy"*: 30}],
+      "variables"*: [{"name": "xm", "expression": "mass[0] - mass",
+                      "label"*: "m_ext", "units"*: "M_\\odot"}],
       "figure"*: {"width": 6.4, "height": 4.8, "title": "", "font": 10},
+      "style"*: {"base": "ggplot", "rc": {"xtick.direction": "in"}, "units": "[]" or "()"},
+      "trho"*: {"lines": ["burning", "degeneracy", "radiation", "gamma1"],
+                "burning": "eps_nuc" or ["pp", "cno", "tri_alpha"], "mixing": true},
       "legend"*: {"show": true, "loc": "best"}
     }
 
@@ -24,9 +29,14 @@ A note labels one row of one file, not a fixed position, so it stays on the
 right model when the plotted columns change. dx and dy place its text, in
 points, relative to the data.
 
+A variable is a quantity built from columns with a numpy-style expression. Any
+column name above may name a variable instead. Each variable the plot uses
+becomes a small function in the script, such as `def xm(history): ...`.
+
 `metadata` maps column names to rows of data/*_columns.csv.
 """
 
+import ast
 import keyword
 import re
 
@@ -74,31 +84,647 @@ def column(var, name):
     return f"{var}.data({py_str(name)})"
 
 
+# --------------------------------------------------------------- variables
+
+# Constants a variable may use, in cgs with MESA's values: (source, comment)
+CONSTANTS = {
+    "pi": ("np.pi", None),
+    "e": ("np.e", None),
+    "G": ("6.6743e-8", "cm^3 g^-1 s^-2"),
+    "c": ("2.99792458e10", "cm/s"),
+    "Msun": ("1.988409870698051e33", "g"),
+    "Rsun": ("6.957e10", "cm"),
+    "Lsun": ("3.828e33", "erg/s"),
+    "au": ("1.495978707e13", "cm"),
+    "yr": ("3.15576e7", "s"),
+}
+
+ELEMENTWISE = [
+    "abs", "sqrt", "exp", "log", "log10", "log2", "sin", "cos", "tan", "arcsin",
+    "arccos", "arctan", "sinh", "cosh", "tanh", "floor", "ceil", "sign",
+]  # fmt: skip
+REDUCTIONS = ["mean", "median", "std", "sum"]
+
+# name: (fewest arguments, most arguments)
+FUNCTIONS = {name: (1, 1) for name in ELEMENTWISE + REDUCTIONS + ["cumsum", "len"]}
+FUNCTIONS.update(
+    max=(1, 2), min=(1, 2), maximum=(2, 2), minimum=(2, 2), gradient=(1, 2),
+    trapz=(1, 2), trapezoid=(1, 2), cumtrapz=(1, 2), cumulative_trapezoid=(1, 2),
+)  # fmt: skip
+
+# Names the script itself uses, which a variable must not hide
+SCRIPT_NAMES = {
+    "plt", "mr", "np", "fig", "ax", "ax2", "Line2D", "history", "histories", "profile",
+    "profiles", "run", "runs", "colors", "color", "handles", "label", "i", "model",
+    "text", "offset", "point", "cumtrapz", "len", "LOGS", "Path", "os", "PLOT_INFO",
+    "reference_line", "place_label", "data", "taken", "order", "along", "covers", "guides", "labels", "points", "others", "guide", "text", "rotate", "log_rho", "density", "temperature", "eps", "limit", "width", "times", "mixes",
+    "code", "name",
+}  # fmt: skip
+
+CUMTRAPZ = '''\
+def cumtrapz(y, x=None):
+    """Running integral of y over x from the first row (scipy's cumulative_trapezoid)."""
+    x = np.arange(len(y)) if x is None else x
+    return np.concatenate([[0], np.cumsum((y[1:] + y[:-1]) / 2 * np.diff(x))])'''
+
+
+class ExpressionError(ValueError):
+    pass
+
+
+def parse_expression(expression):
+    """Parse an expression, returning (tree, {placeholder: quoted column name}).
+
+    Backtick-quoted names such as `Re(freq)` always mean columns.
+    """
+    quoted = {}
+
+    def hold(match):
+        key = f"_quoted_{len(quoted)}"
+        quoted[key] = match[1]
+        return key
+
+    source = re.sub(r"`([^`]*)`", hold, expression.strip())
+    if not source:
+        raise ExpressionError("The expression is empty.")
+    if "`" in source:
+        raise ExpressionError("A backtick is not closed.")
+    try:
+        return ast.parse(source, mode="eval").body, quoted
+    except SyntaxError as error:
+        where = f" at character {error.offset}" if error.offset else ""
+        raise ExpressionError(f"This is not a valid expression{where}.") from None
+
+
+def referenced_names(tree, quoted):
+    """Bare names an expression uses (not functions or quoted columns)."""
+    calls = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return {
+        n.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Name) and id(n) not in calls and n.id not in quoted
+    }
+
+
+OPERATORS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow, ast.BitXor)
+SCALAR_CALLS = set(REDUCTIONS) | {"len", "trapz", "trapezoid"}
+
+
+def translate(tree, quoted, var, variables, arrays, needs):
+    """Rewrite an expression as numpy code for one run, named `var`.
+
+    Returns (source, is_array). `variables` are the names of other variables,
+    `arrays` says which of them are whole columns, and `needs` collects what
+    the script must define ("numpy", "cumtrapz", and constant names).
+    """
+
+    def code(source):
+        return ast.parse(source, mode="eval").body
+
+    # Columns go back in as finished text, so they keep the script's quoting
+    columns = {}
+
+    def column_code(name):
+        key = f"_column_{len(columns)}"
+        columns[key] = column(var, name)
+        return ast.Name(key)
+
+    def go(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return node, False
+        if isinstance(node, ast.Name):
+            name = node.id
+            if name in quoted:
+                return column_code(quoted[name]), True
+            if name in variables:
+                return code(f"{name}({var})"), arrays[name]
+            if name in CONSTANTS:
+                source, _ = CONSTANTS[name]
+                if source.startswith("np."):
+                    needs.add("numpy")
+                    return code(source), False
+                needs.add(name)  # defined once at the top of the script
+                return ast.Name(name), False
+            return column_code(name), True
+        if isinstance(node, ast.BinOp) and isinstance(node.op, OPERATORS):
+            (left, a), (right, b) = go(node.left), go(node.right)
+            op = ast.Pow() if isinstance(node.op, ast.BitXor) else node.op  # ^ means power
+            return ast.BinOp(left, op, right), a or b
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            operand, is_array = go(node.operand)
+            return ast.UnaryOp(node.op, operand), is_array
+        if isinstance(node, ast.Subscript):
+            if isinstance(node.slice, ast.Slice):
+                raise ExpressionError("Slices such as x[1:5] are not supported; use x[0] or x[-1].")
+            (value, _), (index, _) = go(node.value), go(node.slice)
+            return ast.Subscript(value, index, ast.Load()), False
+        if isinstance(node, ast.Call):
+            return call(node)
+        what = {
+            ast.Compare: "Comparisons such as x > 0",
+            ast.Attribute: "Dots such as history.mass (use column names directly)",
+            ast.BoolOp: "and/or",
+        }.get(type(node), f"'{ast.unparse(node)}'")
+        raise ExpressionError(f"{what} are not supported in variables.")
+
+    def call(node):
+        name = node.func.id if isinstance(node.func, ast.Name) else None
+        if name not in FUNCTIONS:
+            raise ExpressionError(f"Unknown function '{name or ast.unparse(node.func)}'.")
+        if node.keywords:
+            raise ExpressionError(f"{name}() takes no keyword arguments.")
+        low, high = FUNCTIONS[name]
+        if not low <= len(node.args) <= high:
+            count = low if low == high else f"{low} or {high}"
+            raise ExpressionError(f"{name}() takes {count} argument{'s' * (high > 1)}, not {len(node.args)}.")
+        args, arrays_in = zip(*map(go, node.args))
+        args = list(args)
+        if name == "len":
+            return ast.Call(ast.Name("len"), args, []), False
+        if name in ("cumtrapz", "cumulative_trapezoid"):
+            needs.update({"numpy", "cumtrapz"})
+            return ast.Call(ast.Name("cumtrapz"), args, []), True
+        needs.add("numpy")
+        target = {"trapz": "trapezoid", "cumulative_trapezoid": "cumtrapz"}.get(name, name)
+        if name in ("max", "min"):
+            target = {"max": "maximum", "min": "minimum"}[name] if len(args) == 2 else name
+        is_array = any(arrays_in) and not (name in SCALAR_CALLS or (name in ("max", "min") and len(args) == 1))
+        return ast.Call(code(f"np.{target}"), args, []), is_array
+
+    tree, is_array = go(tree)
+    source = ast.unparse(ast.fix_missing_locations(tree))
+    return re.sub(r"_column_\d+", lambda m: columns[m[0]], source), is_array
+
+
+def name_problem(name, taken):
+    """Why `name` cannot name a variable, or None."""
+    if not name.isidentifier() or keyword.iskeyword(name) or name.startswith("_"):
+        return f"'{name}' is not a valid name: use letters, digits and _, starting with a letter."
+    if name in FUNCTIONS or name in CONSTANTS or name in SCRIPT_NAMES:
+        return f"'{name}' is already used by MESA Explorer's scripts."
+    if name in taken:
+        return f"Another variable is already named '{name}'."
+    return None
+
+
+def name_problems(variables):
+    """A problem message (or None) for each variable's name, in order."""
+    taken, problems = set(), []
+    for v in variables:
+        problems.append(name_problem(v["name"], taken))
+        taken.add(v["name"])
+    return problems
+
+
+def check_variables(variables):
+    """A problem message (or None) for each variable definition, in order."""
+    problems, parsed, taken = [], {}, set()
+    for v in variables:
+        problem = name_problem(v["name"], taken)
+        taken.add(v["name"])
+        if not problem:
+            try:
+                parsed[v["name"]] = parse_expression(v["expression"])
+            except ExpressionError as error:
+                problem = str(error)
+        problems.append(problem)
+    names = set(parsed)
+    for i, v in enumerate(variables):
+        if problems[i]:
+            continue
+        try:
+            tree, quoted = parsed[v["name"]]
+            translate(tree, quoted, "run", names, dict.fromkeys(names, True), set())
+            dependency_order(parsed, [v["name"]])
+        except ExpressionError as error:
+            problems[i] = str(error)
+    return problems
+
+
+def dependency_order(parsed, wanted):
+    """The variables `wanted` needs, each after the ones it uses."""
+    order, state = [], {}
+
+    def visit(name, path):
+        if state.get(name) == "done":
+            return
+        if state.get(name) == "visiting":
+            loop = path[path.index(name):] + [name]
+            raise ExpressionError(f"Variables refer to each other in a loop: {' → '.join(loop)}.")
+        state[name] = "visiting"
+        for used in sorted(referenced_names(*parsed[name]) & set(parsed)):
+            visit(used, path + [name])
+        state[name] = "done"
+        order.append(name)
+
+    for name in wanted:
+        visit(name, [])
+    return order
+
+
+def variable_code(spec, var, used):
+    """Definitions for the variables among `used`: (lines, needs)."""
+    defined = {v["name"]: v for v in spec.get("variables") or [] if v.get("expression")}
+    wanted = [name for name in dict.fromkeys(used) if name in defined]
+    if not wanted:
+        return [], set()
+    parsed = {}
+    for name, v in defined.items():
+        try:
+            parsed[name] = parse_expression(v["expression"])
+        except ExpressionError as error:
+            raise ExpressionError(f"Variable {name}: {error}") from None
+    needs, arrays, lines = set(), {}, []
+    for name in dependency_order(parsed, wanted):
+        try:
+            source, arrays[name] = translate(*parsed[name], var, set(defined), arrays, needs)
+        except ExpressionError as error:
+            raise ExpressionError(f"Variable {name}: {error}") from None
+        if not arrays[name]:
+            # A single number, such as trapz(y, x), plots as a flat line
+            needs.add("numpy")
+            source = f"np.full(len({var}.bulk_data), {source})"
+        lines += ["", f"def {name}({var}):", f"    return {source}"]
+    return lines[1:], needs
+
+
+def quantity(var, name, variables):
+    """Source for a column or a variable of one run."""
+    return f"{name}({var})" if name in variables else column(var, name)
+
+
+def variable_names(spec):
+    return {v["name"] for v in spec.get("variables") or [] if v.get("expression")}
+
+
+def with_variable_labels(spec, metadata):
+    """Metadata extended with each variable's label and units."""
+    rows = dict(metadata)
+    for v in spec.get("variables") or []:
+        name = v.get("label") or v["name"]
+        rows[v["name"]] = {
+            "series_name": name, "axis_name": name,
+            "units": v.get("units") or "", "data_logarithmic": "false",
+        }  # fmt: skip
+    return rows
+
+
+# -------------------------------------------------------- T-rho diagrams
+#
+# Plots of temperature against density can carry pgstar's reference lines
+# (where burning starts, degeneracy, radiation pressure, instability), and a
+# single profile can show where the star burns and how it mixes.
+
+DENSITY = {"logRho", "Rho", "log_center_Rho", "center_Rho", "log_cntr_Rho", "cntr_Rho"}
+TEMPERATURE = {"logT", "T", "log_center_T", "center_T", "log_cntr_T", "cntr_T"}
+
+# pgstar's reference lines: family -> (file in $MESA_DIR/data/star_data/plot_info, label, style)
+REFERENCE_LINES = {
+    "burning": [
+        ("hydrogen_burn", "H burn", "gray_dashed"),
+        ("helium_burn", "He burn", "gray_dashed"),
+        ("carbon_burn", "C burn", "gray_dashed"),
+        ("oxygen_burn", "O burn", "gray_dashed"),
+    ],
+    "degeneracy": [("psi4", r"$\epsilon_\mathrm{F} / kT \approx 4$", 'color="gray", linestyle=":", rotate=True')],
+    "gamma1": [("gamma_4_thirds", r"$\Gamma_1 < 4/3$", 'color="goldenrod", times=1.5')],
+}
+GRAY_DASHED = 'color="gray", linestyle="--"'
+RADIATION_LABEL = r"$P_\mathrm{rad} \approx P_\mathrm{gas}$"
+
+# MESA's mixing types (const_def.f90) and pgstar's colors for them
+MIXING = [
+    (0, "no mixing", "seagreen"),
+    (1, "convection", "lightskyblue"),
+    (2, "overshoot", "tan"),
+    (3, "semiconvection", "slategray"),
+    (4, "thermohaline", "plum"),
+    (5, "rotation", "mediumseagreen"),
+    (9, "leftover convection", "royalblue"),
+]
+MIXING_LINE = "seagreen"  # the profile beneath its mixing colors, as pgstar's "no mixing"
+# Widths are multiples of the profile's own line width
+BURNING = [
+    (1, "gold", 2.5, r"$\epsilon_\mathrm{nuc} > 1$ erg g$^{-1}$ s$^{-1}$"),
+    (1e3, "coral", 3.25, r"$\epsilon_\mathrm{nuc} > 10^3$ erg g$^{-1}$ s$^{-1}$"),
+    (1e7, "crimson", 4, r"$\epsilon_\mathrm{nuc} > 10^7$ erg g$^{-1}$ s$^{-1}$"),
+]
+
+
+def trho_axes(spec):
+    """(x is logged, y is logged) if the plot is temperature against density, else None."""
+    x = spec["x"]["column"]
+    left = [s["column"] for s in spec["left"]["series"]]
+    if x in DENSITY and left and all(c in TEMPERATURE for c in left):
+        return x.startswith("log"), left[0].startswith("log")
+    return None
+
+
+def trho_decorations(spec, var, x_source, y_source):
+    """Burning bands and mixing colors along one profile: (lines, needs)."""
+    extras = spec.get("trho") or {}
+    burning, mixing = extras.get("burning"), extras.get("mixing")
+    if not (burning or mixing) or len(spec["files"]) != 1 or not trho_axes(spec):
+        return [], set()
+    lines = [
+        "",
+        "# Where the star burns (bands behind) and how it mixes (colors along it), as pgstar shows them",
+        f"density, temperature = {x_source}, {y_source}",
+        "width = ax.get_lines()[0].get_linewidth()  # the profile's, so the bands follow it",
+    ]
+    if burning:
+        if isinstance(burning, list):
+            lines.append("# eps_nuc is not in this file, so its reaction categories stand in")
+            lines.append(f"eps = {' + '.join(column(var, c) for c in burning)}")
+        else:
+            lines.append(f"eps = {quantity(var, burning, variable_names(spec))}")
+        lines += [
+            "for order, (limit, color, times, label) in enumerate([",
+            *(f"    ({py_num(a)}, {py_str(b)}, {c}, {py_str(d)})," for a, b, c, d in BURNING),
+            "]):",
+            "    if (eps > limit).any():  # stronger burning is wider, and goes on top",
+            "        ax.plot(density, np.where(eps > limit, temperature, np.nan), color=color,",
+            '                linewidth=times * width, solid_capstyle="round", zorder=0.5 + order / 100, label=label)',
+        ]
+    if mixing:
+        lines += [
+            "for code, name, color in [",
+            *(f"    ({a}, {py_str(b)}, {py_str(c)})," for a, b, c in MIXING),
+            "]:",
+            f"    mixes = {column(var, 'mixing_type')} == code",
+            "    if mixes.any():",
+            "        ax.plot(density, np.where(mixes, temperature, np.nan), color=color,",
+            '                linewidth=width, solid_capstyle="butt", zorder=2.5, label=name)',
+        ]
+    return lines, {"numpy"}
+
+
+def reference_lines(spec):
+    """pgstar's reference lines, drawn from MESA's own data: (lines, needs)."""
+    axes = trho_axes(spec)
+    families = (spec.get("trho") or {}).get("lines") or []
+    if not axes or not families:
+        return [], set()
+    x_log, y_log = axes
+    lines = [
+        "# Reference lines from pgstar. They need MESA's data: set MESA_DIR, or point",
+        "# PLOT_INFO at a copy of $MESA_DIR/data/star_data/plot_info.",
+        'PLOT_INFO = Path(os.environ.get("MESA_DIR", "")) / "data" / "star_data" / "plot_info"',
+        "",
+        "",
+        "ax.set(xlim=ax.get_xlim(), ylim=ax.get_ylim())  # keep the data's limits",
+        "data = [line for a in fig.axes for line in a.get_lines()]",
+        "guides, labels = [], []  # reference lines, and their labels to place once all are drawn",
+        "",
+        "",
+        "def along(line):",
+        '    """Points every two pixels along a line, in display coordinates."""',
+        "    xy = line.get_transform().transform(line.get_xydata())",
+        "    xy = xy[np.isfinite(xy).all(axis=1)]",
+        "    t = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])",
+        "    s = np.arange(0, t[-1], 2)",
+        "    return np.column_stack([np.interp(s, t, xy[:, 0]), np.interp(s, t, xy[:, 1])])",
+        "",
+        "",
+        "def covers(box, points):",
+        "    return np.count_nonzero((points[:, 0] > box.x0) & (points[:, 0] < box.x1)",
+        "                            & (points[:, 1] > box.y0) & (points[:, 1] < box.y1))",
+        "",
+        "",
+        "def place_label(text, x, y, taken, points, lines, rotate):",
+        '    """Slide a label along its line to where it covers the least data (then fewest other',
+        '    reference lines), inside the plot and clear of other labels. A rotated label lies along it."""',
+        "    inside, best = ax.get_window_extent(), None",
+        "    xy = ax.transData.transform(np.column_stack([x, y]))",
+        "    for i in np.linspace(len(x) - 1, 0, 25).astype(int):  # from where the line leaves the plot",
+        "        if rotate:",
+        "            dx, dy = xy[min(i + 1, len(x) - 1)] - xy[max(i - 1, 0)]",
+        "            angle = np.degrees(np.arctan2(dy, dx))",
+        "            angle = (angle + 90) % 180 - 90  # never upside down",
+        "            normal = 3 * np.array([-np.sin(np.radians(angle)), np.cos(np.radians(angle))])",
+        '            choices = [("center", "bottom", tuple(normal), angle), ("center", "top", tuple(-normal), angle)]',
+        "        else:",
+        '            choices = [("right", "top", (-3, -3), 0), ("left", "bottom", (3, 3), 0),',
+        '                       ("right", "bottom", (-3, 3), 0), ("left", "top", (3, -3), 0)]',
+        "        for ha, va, offset, angle in choices:",
+        "            text.xy, text.xyann = (x[i], y[i]), offset",
+        '            text.set(ha=ha, va=va, rotation=angle, rotation_mode="anchor")',
+        "            box = text.get_window_extent().expanded(1.1, 1.3)",
+        "            if not (inside.contains(box.x0, box.y0) and inside.contains(box.x1, box.y1)):",
+        "                continue",
+        "            covered = covers(box, points) + covers(box, lines) / 10 + 10**6 * sum(map(box.overlaps, taken))",
+        "            if best is None or covered < best[0]:",
+        "                best = covered, (x[i], y[i]), offset, ha, va, angle",
+        "    if best is None:",
+        "        text.remove()  # no room for it",
+        "        return",
+        "    _, text.xy, text.xyann, ha, va, angle = best",
+        '    text.set(ha=ha, va=va, rotation=angle, rotation_mode="anchor")',
+        "    taken.append(text.get_window_extent())",
+        "",
+        "",
+        "def reference_line(log_rho, log_T, label, times=0.6, rotate=False, **style):",
+        '    """Draw a line given in log density and log temperature, and label it (along the line, if rotate).',
+        "",
+        '    Its width is `times` the style\'s line width."""',
+        f"    x, y = {'log_rho' if x_log else '10**log_rho'}, {'log_T' if y_log else '10**log_T'}",
+        '    ax.plot(x, y, linewidth=times * plt.rcParams["lines.linewidth"], zorder=1, **style)',
+        "    (x0, x1), (y0, y1) = sorted(ax.get_xlim()), sorted(ax.get_ylim())",
+        "    seen = (x > x0) & (x < x1) & (y > y0) & (y < y1)",
+        "    guides.append(ax.get_lines()[-1])",
+        "    if seen.any():",
+        '        text = ax.annotate(label, (0, 0), xytext=(0, 0), textcoords="offset points", color=style.get("color"), fontsize="small")',
+        "        labels.append((text, x[seen], y[seen], guides[-1], rotate))",
+    ]
+    load = "*np.loadtxt(PLOT_INFO / f\"{name}.data\", unpack=True)"
+    if "burning" in families:
+        lines.append("for name, label in [")
+        lines += [f"    ({py_str(name)}, {py_str(label)})," for name, label, _ in REFERENCE_LINES["burning"]]
+        lines += ["]:", f"    reference_line({load}, label, {GRAY_DASHED})"]
+    for family in ("degeneracy", "gamma1"):
+        if family in families:
+            for name, label, style in REFERENCE_LINES[family]:
+                lines.append(f"reference_line(*np.loadtxt(PLOT_INFO / {py_str(name + '.data')}, unpack=True), {py_str(label)}, {style})")
+    if "radiation" in families:
+        lines += [
+            "log_rho = np.linspace(-12, 12, 241)  # P_rad = P_gas, as pgstar draws it",
+            "reference_line(log_rho, np.log10(3.2e7) + (log_rho - np.log10(0.7)) / 3,",
+            f'               {py_str(RADIATION_LABEL)}, color="gray", linestyle="-.", rotate=True)',
+        ]
+    lines += [
+        "",
+        "fig.draw_without_rendering()  # settle the layout, so labels can see where everything is",
+        "points = np.vstack([line.get_transform().transform(line.get_xydata()) for line in data])",
+        "taken = [ax.get_legend().get_window_extent()] if ax.get_legend() else []  # boxes labels must avoid",
+        "for text, x, y, line, rotate in labels:",
+        "    others = [along(guide) for guide in guides if guide is not line]",
+        "    place_label(text, x, y, taken, points, np.vstack(others) if others else np.empty((0, 2)), rotate)",
+    ]
+    return lines, {"numpy", "os"}
+
+
+# ------------------------------------------------------------------- style
+
+# Settings a style may not change here, and why
+NEEDS_LATEX = "needs LaTeX, which is not available in the browser"
+OURS = "MESA Explorer sets this itself"
+NOT_STYLE = "not a style setting"
+FIXED = {
+    "figure.figsize": OURS, "figure.dpi": OURS, "savefig.dpi": OURS, "savefig.bbox": OURS,
+    "savefig.pad_inches": OURS, "savefig.format": OURS, "figure.autolayout": OURS,
+    "figure.constrained_layout.use": OURS, "text.usetex": NEEDS_LATEX,
+}  # fmt: skip
+# matplotlib's own list of settings styles ignore
+NOT_STYLES = {
+    "backend", "backend_fallback", "interactive", "toolbar", "timezone", "date.epoch",
+    "savefig.directory", "tk.window_focus", "docstring.hardcopy", "figure.max_open_warning",
+    "figure.raise_window",
+}  # fmt: skip
+
+
+def style_problem(key):
+    """Why a style may not set `key`, or None."""
+    if key in FIXED:
+        return FIXED[key]
+    if key.startswith(("text.latex.", "pgf.")):
+        return NEEDS_LATEX
+    if key in NOT_STYLES or key.startswith("webagg."):
+        return NOT_STYLE
+    return None
+
+
+def strip_comment(line):
+    """Everything before the first # that is not inside double quotes."""
+    inside = False
+    for i, char in enumerate(line):
+        if char == '"':
+            inside = not inside
+        elif char == "#" and not inside:
+            return line[:i].strip()
+    return line.strip()
+
+
+def parse_style(text):
+    """Read an .mplstyle file: ({key: value}, [[key or line, why it was left out], ...]).
+
+    Values stay as the text the file gave; matplotlib understands them so.
+    """
+    settings, dropped = {}, []
+    for line in text.splitlines():
+        line = strip_comment(line)
+        if not line:
+            continue
+        key, colon, value = (part.strip() for part in line.partition(":"))
+        if not colon or not key:
+            dropped.append([line, "not a setting (expected key: value)"])
+            continue
+        if len(value) > 1 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        problem = style_problem(key)
+        if problem:
+            dropped.append([key, problem])
+        else:
+            settings[key] = value
+    return settings, dropped
+
+
+def style_value(value):
+    """A setting as .mplstyle text."""
+    if isinstance(value, (list, tuple)):
+        return ", ".join(style_value(v) for v in value)
+    text = str(value)
+    if re.fullmatch(r"#[0-9A-Fa-f]{3,8}", text):
+        return text[1:]  # colors need no #, which would start a comment
+    return f'"{text}"' if "#" in text else text
+
+
+def style_lines(spec):
+    """Lines that give the figure its look, or none for matplotlib's defaults."""
+    style = spec.get("style") or {}
+    base = style.get("base") or "default"
+    settings = {k: v for k, v in (style.get("rc") or {}).items() if not style_problem(k)}
+    lines = []
+    if base != "default":
+        lines.append(f"plt.style.use({py_str(base)})")
+    if settings:
+        lines += ["plt.style.use({", *(f"    {py_str(k)}: {py_str(v)}," for k, v in settings.items()), "})"]
+    if lines:
+        lines.insert(0, "# The look of the figure. Download > Style file saves it as an .mplstyle file.")
+    return lines
+
+
 # ------------------------------------------------------------------ labels
 
 
+# LaTeX-style commands people type in labels, and their Unicode look-alikes
+SYMBOLS = {
+    "odot": "☉", "sun": "☉", "nabla": "∇", "partial": "∂", "infty": "∞", "pm": "±",
+    "times": "×", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
+    "epsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "kappa": "κ",
+    "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ",
+    "sigma": "σ", "tau": "τ", "phi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
+    "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Sigma": "Σ",
+    "Phi": "Φ", "Omega": "Ω",
+}  # fmt: skip
+
+# Letters in any alphabet and ASCII digits, but not _ or ² (Python counts ² as a letter)
+WORD = r"(?:(?![⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉])[^\W\d_]|[0-9])+"
+
+
+# Unicode the metadata uses, as math commands: every font set can draw those
+COMMANDS = {char: name for name, char in SYMBOLS.items() if name != "sun"}
+RAISED = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+
+
 def to_mathtext(text):
-    """Convert the metadata's markup (`M_{☉}`, `^{1}H`) to matplotlib math."""
+    """Convert label markup to matplotlib math.
+
+    Accepts `M_{☉}`, `M_\\odot`, `L_He`, `10^33` and `^{1}H`. As in the main
+    app, a bare _ or ^ takes the whole following word or number (what the
+    metadata's `L_He` and `T_surf` mean), and a chain like `T_eff_polar` is one
+    subscript. Symbols (ρ, ∇) and superscripts (cm³) become math too, since
+    fonts such as Computer Modern lack them. Text that already contains `$` is
+    left for matplotlib as is.
+    """
+    if "$" in text:
+        return text
+    text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+", lambda m: f"^{{{m[0].translate(RAISED)}}}", text)
+    # \0 ends a command that came from a symbol: a space if a letter follows, else nothing
+    text = "".join(f"\\{COMMANDS[c]}\0" if c in COMMANDS else c for c in text)
+    bare = rf"([_^])(\\[A-Za-z]+|[+-]?\d+(?:\.\d+)?|{WORD}(?:_{WORD})*)"
+    text = re.sub(bare, lambda m: f"{m[1]}{{{m[2].replace('_', ' ')}}}", text)
 
     def convert(match):
         base, mark, inner = match.groups(default="")
-        inner = inner.replace("☉", r"\odot")
-        if not re.fullmatch(r"\\odot|[-+\d.]+|\w", inner):
-            inner = rf"\mathrm{{{inner}}}"
+        inner = re.sub("\0(?=[A-Za-z])", " ", inner).replace("\0", "")
+        if not re.fullmatch(r"\\[A-Za-z]+|[-+\d.]+|\w", inner):
+            inner = r"\mathrm{" + inner.strip().replace(" ", r"\ ") + "}"
         return f"${base}{mark}{{{inner}}}$"
 
-    return re.sub(r"(\b[A-Za-z])?([_^])\{([^}]*)\}", convert, text)
+    text = re.sub(r"(\b[A-Za-z])?([_^])\{([^}]*)\}", convert, text)
+    # Commands left outside math become math of their own
+    parts = text.split("$")
+    parts[::2] = [re.sub(r"\\[A-Za-z]+\0?", lambda m: f"${m[0].rstrip(chr(0))}$", p) for p in parts[::2]]
+    # Join neighbouring math, keeping a command apart from a letter after it
+    text = re.sub(r"(\\[A-Za-z]+)\$\$(?=[A-Za-z])", r"\1 ", "$".join(parts)).replace("$$", "")
+    return re.sub("\0(?=[A-Za-z])", " ", text).replace("\0", "")
+
+
+# mesa_reader un-logs on request: `profile.Rho` is 10**logRho when only logRho exists
+LOG_PREFIXES = ["log_", "log", "lg_", "lg"]
 
 
 def describe(name, metadata):
     """(series name, axis name, units, is log) for a column."""
     row = metadata.get(name)
+    linear = not row and next((metadata[p + name] for p in LOG_PREFIXES if p + name in metadata), None)
+    row = row or linear
     if row:
         return (
             to_mathtext(row["series_name"]) or name,
             to_mathtext(row["axis_name"]),
             to_mathtext(row["units"]),
-            str(row["data_logarithmic"]).lower() == "true",
+            not linear and str(row["data_logarithmic"]).lower() == "true",
         )
     isotope = re.fullmatch(r"([a-z]{1,2})(\d+)", name)
     if isotope:
@@ -107,32 +733,37 @@ def describe(name, metadata):
     return name, "", "", False
 
 
-def with_units(name, units, is_log):
-    if is_log:
-        return rf"$\log_{{10}}$({name} / {units})" if units else rf"$\log_{{10}}$ {name}"
-    return f"{name} ({units})" if units else name
+def with_units(name, units, is_log, brackets=True):
+    """`Luminosity [erg/s]`, or in parentheses; logs as `log10 L [L☉]` or `log10(L / L☉)`."""
+    if not units:
+        return rf"$\log_{{10}}$ {name}" if is_log else name
+    if brackets:
+        return rf"$\log_{{10}}$ {name} [{units}]" if is_log else f"{name} [{units}]"
+    return rf"$\log_{{10}}$({name} / {units})" if is_log else f"{name} ({units})"
 
 
-def auto_label(columns, metadata):
+def auto_label(columns, metadata, brackets=True):
     """A sensible axis label for whatever columns share the axis."""
     info = [describe(c, metadata) for c in columns]
     if not info:
         return ""
     series, axis, units, is_log = info[0]
     if len(info) == 1:
-        return with_units(series, units, is_log)
+        return with_units(series, units, is_log, brackets)
     if axis and all(i[1:] == info[0][1:] for i in info):
-        return with_units(axis, units, is_log)
-    return ", ".join(with_units(s, u, log) for s, _, u, log in info)
+        return with_units(axis, units, is_log, brackets)
+    return ", ".join(with_units(s, u, log, brackets) for s, _, u, log in info)
 
 
 def auto_labels(spec, metadata):
     """The labels used where the user has not typed one."""
+    metadata = with_variable_labels(spec, metadata)
+    brackets = (spec.get("style") or {}).get("units", "[]") == "[]"
     right = spec.get("right") or {}
     return {
-        "x": auto_label([spec["x"]["column"]], metadata),
-        "left": auto_label([s["column"] for s in spec["left"]["series"]], metadata),
-        "right": auto_label([s["column"] for s in right.get("series", [])], metadata),
+        "x": auto_label([spec["x"]["column"]], metadata, brackets),
+        "left": auto_label([s["column"] for s in spec["left"]["series"]], metadata, brackets),
+        "right": auto_label([s["column"] for s in right.get("series", [])], metadata, brackets),
     }
 
 
@@ -143,7 +774,7 @@ def read_call(file):
     # mesa_reader recognizes .data and .log; anything else must be spelled out
     known = file["name"].endswith((".data", ".log"))
     extra = "" if known else ', file_type="log"'
-    return f'mr.MesaData({py_str(file["name"])}{extra})'
+    return f'mr.MesaData(LOGS / {py_str(file["name"])}{extra})'
 
 
 def rename_note(file):
@@ -178,7 +809,7 @@ def axis_lines(ax, which, axis, label):
         out.append(f"{ax}.set_{which}lim({side}={py_num(low if high is None else high)})")
     if axis.get("flip"):
         out.append(f"{ax}.invert_{which}axis()")
-    label = axis.get("label") or label
+    label = to_mathtext(axis["label"]) if axis.get("label") else label
     if label:
         out.append(f"{ax}.set_{which}label({py_str(label)})")
     return out
@@ -237,7 +868,8 @@ def note_lines(spec, var, group, labels):
         out.append("]:")
         if by_model:
             out.append(f"    i = {var}.index_of_model_number(model)")
-        point = f'({column(var, x)}[i], {column(var, series["column"])}[i])'
+        variables = variable_names(spec)
+        point = f'({quantity(var, x, variables)}[i], {quantity(var, series["column"], variables)}[i])'
         out.append(f"    point = {point}")
         out.append(
             f'    {ax}.annotate(text, point, offset, textcoords="offset points", ha="center",'
@@ -252,7 +884,7 @@ def note_lines(spec, var, group, labels):
 
 def build_script(spec, metadata=None):
     """Return Python source that draws the plot described by `spec`."""
-    metadata = metadata or {}
+    metadata = with_variable_labels(spec, metadata or {})
     files, x = spec["files"], spec["x"]
     left, right = spec["left"], spec.get("right") or {}
     if not files:
@@ -262,15 +894,23 @@ def build_script(spec, metadata=None):
     if not left["series"]:
         raise ValueError("Choose at least one column for the left y-axis.")
 
+    extras = spec.get("trho") or {}
+    if extras.get("mixing") and len(files) == 1 and trho_axes(spec) and not left["series"][0].get("color"):
+        # Beneath the mixing colors, the profile shows as pgstar's "no mixing"
+        left = {**left, "series": [{**left["series"][0], "color": MIXING_LINE}, *left["series"][1:]]}
+        spec = {**spec, "left": left}
+
     figure = spec.get("figure") or {}
     legend = {"show": True, "loc": "best", **(spec.get("legend") or {})}
     labels = auto_labels(spec, metadata)
     series = all_series(spec)
-    names = [s.get("label") or describe(s["column"], metadata)[0] for _, s in series]
+    variables = variable_names(spec)
+    names = [to_mathtext(s["label"]) if s.get("label") else describe(s["column"], metadata)[0] for _, s in series]
     file_labels = unique_labels(files)
     twin = bool(right.get("series"))
     many_files, many_series = len(files) > 1, len(series) > 1
-    show_legend = legend["show"] and (many_files or many_series)
+    decorated = bool(trho_axes(spec)) and len(files) == 1 and any((spec.get("trho") or {}).get(k) for k in ("burning", "mixing"))
+    show_legend = legend["show"] and (many_files or many_series or decorated)
 
     types = {f.get("type") for f in files}
     kind = types.pop() if len(types) == 1 else None
@@ -297,7 +937,7 @@ def build_script(spec, metadata=None):
         draw.append("ax2 = ax.twinx()")
 
     def plot(ax, one, options):
-        args = [column(var, x["column"]), column(var, one["column"]), *options]
+        args = [quantity(var, x["column"], variables), quantity(var, one["column"], variables), *options]
         return f'{ax}.plot({", ".join(args)})'
 
     handles = []
@@ -342,6 +982,14 @@ def build_script(spec, metadata=None):
         if twin:
             handles = ["handles = ax.get_lines() + ax2.get_lines()"]
 
+    # ---- T-rho extras
+    decorations, decoration_needs = [], set()
+    if not many_files:
+        decorations, decoration_needs = trho_decorations(
+            spec, var, quantity(var, x["column"], variables), quantity(var, left["series"][0]["column"], variables))
+    draw += decorations
+    references, reference_needs = reference_lines(spec)
+
     # ---- axes
     axes = axis_lines("ax", "x", x, labels["x"]) + axis_lines("ax", "y", left, labels["left"])
     if twin:
@@ -356,18 +1004,46 @@ def build_script(spec, metadata=None):
         if legend["loc"] != "best":
             options.append(f'loc={py_str(legend["loc"])}')
         key = handles + [f'{"ax2" if twin else "ax"}.legend({", ".join(options)})']
+        if decorated:
+            key[-1] = "legend = " + key[-1]
+            key += [
+                "for handle in legend.legend_handles:  # keep the wide bands from swamping the legend",
+                "    handle.set_linewidth(min(handle.get_linewidth(), 6))",
+                '    handle.set_solid_capstyle("butt")',
+            ]
 
     about = [
         '"""Made with MESA Explorer.',
         "",
-        "Run this in the folder that holds your data files. It needs two packages:",
+        "Set LOGS below to the folder that holds your data files. It needs two packages:",
         "    pip install mesa_reader matplotlib",
         '"""',
     ]
-    imports = ["import matplotlib.pyplot as plt", "import mesa_reader as mr"]
+    # ---- variables: one small function each, plus what they need
+    plotted = [x["column"]] + [one["column"] for _, one in series]
+    if decorations and isinstance((spec.get("trho") or {}).get("burning"), str):
+        plotted.append(spec["trho"]["burning"])  # a variable standing in for eps_nuc
+    functions, needs = variable_code(spec, var, plotted)
+    definitions = [f"{name} = {CONSTANTS[name][0]}  # {CONSTANTS[name][1]}" for name in CONSTANTS if name in needs]
+    if "cumtrapz" in needs:
+        definitions += ([""] if definitions else []) + CUMTRAPZ.splitlines()
+    if functions:
+        definitions += ([""] if definitions else []) + ["# quantities built from columns"] + functions
+
+    needs |= decoration_needs | reference_needs
+    imports = ["from pathlib import Path", "", "import matplotlib.pyplot as plt", "import mesa_reader as mr"]
+    if "os" in needs:
+        imports.insert(0, "import os")
+    if "numpy" in needs:
+        imports.append("import numpy as np")
     if any("Line2D" in line for line in key):
         imports.append("from matplotlib.lines import Line2D")
     notes = note_lines(spec, var, group, file_labels)
     save = ['# fig.savefig("figure.pdf")', "plt.show()"]
-    blocks = [about, imports, read, draw, axes, notes, key, save]
+    folder = [
+        "# The folder that holds the data files, such as Path(\"LOGS\") or",
+        "# Path(\"~/runs/1Msun/LOGS\").expanduser()",
+        'LOGS = Path(".")',
+    ]
+    blocks = [about, imports, folder, definitions, style_lines(spec), read, draw, axes, notes, key, references, save]
     return "\n\n".join("\n".join(block) for block in blocks if block) + "\n"

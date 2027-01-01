@@ -50,26 +50,31 @@ def spec(n_files=1, left=("log_L",), right=(), **axis):
     }
 
 
+def run(test, source):
+    """Run a generated script on small made-up files and return its figure."""
+    compile(source, "figure.py", "exec")
+    if plt is None:
+        test.skipTest("matplotlib and mesa_reader are not installed")
+    plt.close("all")
+    start = os.getcwd()
+    with tempfile.TemporaryDirectory() as folder:
+        os.chdir(folder)
+        try:
+            for name in ("history_0.data", "history_1.data", "history_2.data", "odd"):
+                write_file(name)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                warnings.filterwarnings("ignore", message=".*non-interactive.*")
+                exec(compile(source, "figure.py", "exec"), {})
+                plt.gcf().canvas.draw()
+        finally:
+            os.chdir(start)
+    return plt.gcf()
+
+
 class ScriptTest(unittest.TestCase):
     def run_script(self, source):
-        compile(source, "figure.py", "exec")
-        if plt is None:
-            self.skipTest("matplotlib and mesa_reader are not installed")
-        plt.close("all")
-        start = os.getcwd()
-        with tempfile.TemporaryDirectory() as folder:
-            os.chdir(folder)
-            try:
-                for name in ("history_0.data", "history_1.data", "history_2.data", "odd"):
-                    write_file(name)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error")
-                    warnings.filterwarnings("ignore", message=".*non-interactive.*")
-                    exec(compile(source, "figure.py", "exec"), {})
-                    plt.gcf().canvas.draw()
-            finally:
-                os.chdir(start)
-        return plt.gcf()
+        return run(self, source)
 
     def test_simplest_script_is_minimal(self):
         source = build_script(spec(flip=True), METADATA)
@@ -78,21 +83,27 @@ class ScriptTest(unittest.TestCase):
             """\
 \"""Made with MESA Explorer.
 
-Run this in the folder that holds your data files. It needs two packages:
+Set LOGS below to the folder that holds your data files. It needs two packages:
     pip install mesa_reader matplotlib
 \"""
+
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import mesa_reader as mr
 
-history = mr.MesaData("history_0.data")
+# The folder that holds the data files, such as Path("LOGS") or
+# Path("~/runs/1Msun/LOGS").expanduser()
+LOGS = Path(".")
+
+history = mr.MesaData(LOGS / "history_0.data")
 
 fig, ax = plt.subplots(figsize=(6.4, 4.8), layout="constrained")
 ax.plot(history.star_age, history.log_L)
 
 ax.invert_xaxis()
-ax.set_xlabel("Star Age (yr)")
-ax.set_ylabel(r"$\\log_{10}$(Luminosity / $L_{\\odot}$)")
+ax.set_xlabel("Star Age [yr]")
+ax.set_ylabel(r"$\\log_{10}$ Luminosity [$L_{\\odot}$]")
 
 # fig.savefig("figure.pdf")
 plt.show()
