@@ -119,7 +119,7 @@ log_t_rad,true,true,Radiative Timescale,s,Timescale
 log_t_sound,true,true,Sound Timescale,s,Timescale
 log_t_thermal,true,true,Thermal Timescale,s,Timescale
 eos_phase,false,false,EOS Phase,,EOS Phase
-eos_frac_OPAL_SCVH,false,false,OPAL_SCVH Fraction,,EOS Fraction
+eos_frac_OPAL_SCVH,false,false,OPAL/SCVH Fraction,,EOS Fraction
 eos_frac_HELM,false,false,HELM Fraction,,EOS Fraction
 eos_frac_Skye,false,false,Skye Fraction,,EOS Fraction
 eos_frac_PC,false,false,PC Fraction,,EOS Fraction
@@ -375,7 +375,7 @@ tau_eff_div_tau,false,false,τ_eff/τ,,Optical Depth Ratio
 omega,false,false,Angular Velocity,rad/s,Angular Velocity
 log_omega,true,true,Angular Velocity,rad/s,Angular Velocity
 log_j_rot,true,true,Specific Angular Momentum,cm²/s,Specific Angular Momentum
-log_J_div_M53,true,true,J/M^(5/3),,Angular Momentum Ratio
+log_J_div_M53,true,true,J/M^{5/3},,Angular Momentum Ratio
 log_J_inside,true,true,Interior Angular Momentum,g·cm²/s,Angular Momentum
 shear,false,false,Shear,,Shear
 log_abs_shear,true,true,|Shear|,,Shear

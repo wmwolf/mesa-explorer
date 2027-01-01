@@ -897,10 +897,13 @@ vis = {
 			.data(vis.series)
 			.each(function(d) {
 				const textElement = d3.select(this);
-				const parsedMarkup = text_markup.parse_markup(d.name);
+				// In multi-file mode series are named after files, whose underscores are literal
+				const bare = !(vis.files && vis.files.length > 1);
+				const parsedMarkup = text_markup.parse_markup(d.name, { bare });
 				text_markup.render_svg_markup(parsedMarkup, textElement, {
 					fontSize: style_manager.styles.global.font_size,
-					fill: vis.axes.x.color
+					fill: vis.axes.x.color,
+					bare
 				});
 			});
 	},
@@ -1146,10 +1149,13 @@ vis = {
 			.attr('font-size', fontSize)
 			.each(function(d) {
 				const textElement = d3.select(this);
-				const parsedMarkup = text_markup.parse_markup(d.name);
+				// File names keep their underscores
+				const bare = d.type !== 'file';
+				const parsedMarkup = text_markup.parse_markup(d.name, { bare });
 				text_markup.render_svg_markup(parsedMarkup, textElement, {
 					fontSize: fontSize,
-					fill: vis.axes.x.color
+					fill: vis.axes.x.color,
+					bare
 				});
 			});
 	},
